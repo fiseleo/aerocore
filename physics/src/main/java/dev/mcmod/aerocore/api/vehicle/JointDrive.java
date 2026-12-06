@@ -77,17 +77,23 @@ final class JointDrive {
         return new Relative(p, h);
     }
 
-    /** Mass of what joint j moves: its parts and the fuel and cargo in them, with its centre (vehicle frame). */
+    /** Mass of what joint j moves: its parts (cached on the pose, 0.44) and the fuel and cargo in them, with its centre (vehicle frame). */
     static MassProperties subtree(Vehicle v, VehiclePose pose, VehicleState st, int joint) {
-        List<MassProperties> masses = new java.util.ArrayList<>();
-        for (Vehicle.Installed i : v.installed()) { if (v.moves(joint, i.index())) { masses.add(pose.partMass(i.index())); } }
+        MassProperties base = pose.partSubtree(joint);
+        List<MassProperties> masses = null;
         for (int k = 0; k < v.tanks().size(); k++) {
-            if (st.tankKg[k] > 0 && v.moves(joint, v.tanks().get(k).part())) { masses.add(MassProperties.point(st.tankKg[k], pose.tankCentre(k))); }
+            if (st.tankKg[k] > 0 && v.moves(joint, v.tanks().get(k).part())) {
+                if (masses == null) { masses = new java.util.ArrayList<>(4); masses.add(base); }
+                masses.add(MassProperties.point(st.tankKg[k], pose.tankCentre(k)));
+            }
         }
         for (int k = 0; k < v.holds().size(); k++) {
-            if (st.holdKg[k] > 0 && v.moves(joint, v.holds().get(k).part())) { masses.add(MassProperties.point(st.holdKg[k], pose.holdCentre(k))); }
+            if (st.holdKg[k] > 0 && v.moves(joint, v.holds().get(k).part())) {
+                if (masses == null) { masses = new java.util.ArrayList<>(4); masses.add(base); }
+                masses.add(MassProperties.point(st.holdKg[k], pose.holdCentre(k)));
+            }
         }
-        return MassProperties.combine(masses);
+        return masses == null ? base : MassProperties.combine(masses);
     }
 
     /** I v for a mass's inertia about its centre (which may be singular: a point mass has none). */

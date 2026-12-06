@@ -3,6 +3,61 @@
 AeroCore's versions, newest first. Before 0.41 AeroCore was not released; the detailed development log (in Traditional
 Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's validation is in [docs](docs).
 
+## 0.44.0: M1–M6 — perf, electric/hybrid/fuel-cell, agri/forestry, submarines, avionics & rail
+
+- **M1 — Multi-vehicle physics performance & joint interpolation** (`ContactSolver`, `WorldObstacles`, `WorldGround`,
+  `WorldTerrain`, `JointDrive`, `ToolCutter`, `VehiclePose`, `PartVehicle`):
+  - Enlarged `ContactSolver.BoxIndex` LRU cache from 8 to 64 with hit-to-front promotion (eliminating cache thrashing
+    when 16+ vehicles step concurrently) and replaced boxed `HashMap<Long, ArrayList<Integer>>` with primitive
+    open-addressing tables.
+  - Added `Heightmap.Types.MOTION_BLOCKING` clamping, full-cube fast path, and per-sphere obstacle collection
+    (`WorldObstacles.collectForSpheres`) with `LongOpenHashSet` deduplication and 1-block neighbor ring for internal-edge
+    suppression, avoiding scanning giant hollow crane-boom AABBs.
+  - Rewrote `WorldGround` with scalar Amanatides–Woo DDA, cached full-cube checks and zero-allocation slab clipping
+    (falling back to vanilla `VoxelShape.clip` for non-full/sloped blocks or near-zero hits).
+  - Replaced boxed maps/sets in `WorldTerrain` (FastUtil `Long2ObjectOpenHashMap` + early air skip) and
+    `ToolCutter.face` (primitive open-addressing table); checked `speed > 0` before terrain lookups in `ToolCutter.edge`.
+  - Added zero-allocation `VehiclePose.matches(double[])` and lazy cached static `partSubtree(int)` reused by
+    `JointDrive.subtree` whenever no fuel/cargo sits inside the joint's subtree.
+  - Tracked `syncedJoints` and shifted `clientJoints` each client tick (`advanceClientJoints`) so stopped joints settle
+    cleanly; cached `interpolatedPose` per `partialTick` and added zero-allocation `PartVehicle.jointValue(int, float)`.
+- **M2 — Electric vehicles, hybrids & hydrogen PEM fuel cells** (`api.power.TractionBattery`, `FuelCell`; `BatteryPart`,
+  `TractionMotorPart`, `InverterPart`, `FuelCellPart`):
+  - Shared named DC `electricBuses` across `VehicleState` / `PartStep` / `VehicleDynamics` (dispatchable & fixed external
+    sources, proportional demand sharing, dynamic brake resistor dump), reused directly by M4 submarines and M6 rail.
+  - LFP, NMC, solid-state and lead-acid OCV/internal-resistance/thermal battery packs; PEM hydrogen fuel-cell polarization
+    curve with air-compressor ramp; `PartVehicle` battery SoC sync and external charging API (`chargeBatteries`).
+- **M3 — Agriculture & forestry** (`api.earthmoving.Tillage`, `Forestry`; `PtoShaftPart`, `AgriToolPart`):
+  - ASABE D497.7 soil tillage draft and vertical suction; Kivimaa / Koch wood cutting & chipping power with smooth low-rpm
+    feed-rate scaling (`speedRatio = clamp(absW / 56.55, 0, 1)`) eliminating low-speed `1/ω` stall singularities.
+  - Added `Coupling.Kind.THREE_POINT` and `Coupling.exchangePto` cross-vehicle ISO 500 PTO speed/load exchange in
+    `PartVehicle`.
+- **M4 — Submarines & maritime** (`api.damage.PressureHull`, `api.acoustics.Sonar`, `BallastTankPart`, `HullPart`):
+  - Ring-stiffened cylindrical pressure-hull rating combining Windenburg–Trilling lobar buckling, membrane hoop yield and
+    Merchant–Rankine interaction (`crushDepthM`, `testDepthM` SF 1.5, `operatingDepthM` SF 1.8) plus Torricelli orifice
+    flooding.
+  - Thorp (1967) seawater acoustic absorption, active/passive sonar equations, Doppler shift and `PingVoice`.
+  - `BallastTankPart` kingston flood/vent, Boyle's-law HP compressed-air emergency blow and surface compressor recharge;
+    submerged `depthM` & `hydrostaticPressurePa` diagnostics on `HullPart` (`SURFACE` hulls untouched).
+- **M5 — Advanced avionics & autopilot** (`api.avionics.RadioNav`, `FlightPlan`, `Autopilot`, `Alerts`; `AvionicsPart`):
+  - ICAO ILS (`±2.5°` localizer, `±0.7°` `3.0°` glideslope) and VOR/DME receivers; waypoint cross-track error / wind
+    correction angle and JSON persistence.
+  - Park–Deyst–How L1 lateral path guidance, PID `HDG` / `ALT` / `VS` / `IAS` / `APP` and 4-axis helicopter `HOVER` hold
+    (`HVR`); GPWS/stall `Alerts` and `WarningVoice`.
+- **M6 — Rail & tracked rail vehicles** (`api.rail.TrackCurve`, `WheelRail`, `TrainResistance`, `AirBrake`;
+  `api.acoustics.RailNoise`; `BogiePart`):
+  - Multi-gauge (`1000` / `1067` / `1435` / `1520 mm`) cubic Hermite track geometry with cant & switches; Polach–Kalker
+    creep adhesion, Klingel wavelength and Nadal `L/V` flange derailment ratio; Davis / AREMA train resistance;
+    fail-safe Westinghouse air-brake pipe propagation (`5.0 → 3.5 → 0 bar`).
+  - `RailNoise` rolling hum, double-tap rail-joint clack, 3-chime horn and brake hiss; `Coupling.Kind.RAIL_COUPLER`
+    (`railCoupler(...)`) forwarding MU throttle and `brake_pipe_bar`.
+  - Live-QA fix in `BogiePart`: replaced single centreline vertical ray with `2 × axles` independent left/right
+    wheel–rail spring-damper rays for full roll/pitch stiffness, and clamped applied low-speed lateral flange
+    centring force (`±0.25·N` below `1.5 m/s`, `±0.85·N` above) while retaining raw `WheelRail.forces` Nadal `L/V`
+    diagnostics so off-centre spawns seat gently instead of tipping over.
+- **Verification**: `:physics:test` **841/841**, `:cfd:test` **5/5**, `:neoforge:runGameTestServer` **67/67**,
+  `:neoforge:verifyReleaseJar` passed; verified live via hdfv AutoShot (`AeroCore 027 QA`); saves from 0.43 load unchanged.
+
 ## 0.43.0: heavy machinery
 
 - Joints inside a vehicle: a part can turn or slide on its joint (a boom, a stick, a slewing ring, a centre hinge, a

@@ -21,5 +21,10 @@ public final class AeroCoreGameTests {
         event.register(dev.mcmod.aerocore.neoforge.probe.SeaGameTests.class);
         event.register(dev.mcmod.aerocore.neoforge.vehicle.VehicleGameTests.class);
         event.register(dev.mcmod.aerocore.neoforge.vehicle.MachineryGameTests.class);
+        event.register(dev.mcmod.aerocore.neoforge.vehicle.ElectricGameTests.class);
+        event.register(dev.mcmod.aerocore.neoforge.vehicle.AgricultureGameTests.class);
+        event.register(dev.mcmod.aerocore.neoforge.vehicle.SubmarineGameTests.class);
+        event.register(dev.mcmod.aerocore.neoforge.vehicle.AvionicsGameTests.class);
+        event.register(dev.mcmod.aerocore.neoforge.vehicle.RailGameTests.class);
     }
 }

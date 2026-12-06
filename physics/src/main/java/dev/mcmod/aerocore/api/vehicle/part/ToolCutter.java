@@ -98,15 +98,17 @@ public final class ToolCutter {
         Material pushedOn = null;
         for (int i = 0; i < n; i++) {
             Vec3d p = a.add(b.subtract(a).scale((i + 0.5) / n));
+            // 0.44: when the sample is not advancing into the cut, nothing applies (skip terrain lookup)
+            double speed = step.velocity(step.partPoint(p)).dot(cut);
+            if (!(speed > 0)) { continue; }
             Column col = column(t, p, tool.depthM());
             if (col == null) { continue; }
             Vec3d offset = p.subtract(s.position());
-            double speed = step.velocity(step.partPoint(p)).dot(cut);
             if (!col.cell().diggable()) {
-                if (speed > 0) { step.damper(offset, cut, WALL_NS_PER_M, 0); }
+                step.damper(offset, cut, WALL_NS_PER_M, 0);
                 continue;
             }
-            if (!(col.depthM() > 1e-4) || speed <= 0) { continue; }
+            if (!(col.depthM() > 1e-4)) { continue; }
             Material m = col.cell().material();
             if (surcharge == 0 && pushedKg > 0) { surcharge = pushedKg * Material.G / Math.max(width * tool.depthM(), 0.1); }
             Cut c = tool.kind() == Part.Tool.Kind.TOOTH ? Digging.tooth(m, tool.rakeRad(), col.depthM(), slice, speed)
@@ -197,28 +199,47 @@ public final class ToolCutter {
         double hardest = 0, tensile = 0, cut3 = 0;
         boolean wall = false;
         Material soft = null;
-        java.util.Set<Long> seen = new java.util.HashSet<>();
-        java.util.List<int[]> cells = new java.util.ArrayList<>();
+        int cap = 16;
+        int maxPoints = samples * samples;
+        while (cap < maxPoints * 2) { cap <<= 1; }
+        int seenMask = cap - 1;
+        long[] seenKeys = new long[cap];
+        boolean[] seenUsed = new boolean[cap];
+        int[] cellCoords = new int[Math.min(maxPoints, 64) * 3];
+        int cellCount = 0;
         for (int i = 0; i < samples; i++) {
             for (int j = 0; j < samples; j++) {
                 double du = -radius + (i + 0.5) * 2 * radius / samples, dv = -radius + (j + 0.5) * 2 * radius / samples;
                 if (du * du + dv * dv > radius * radius) { continue; }
                 Vec3d p = centre.add(u.scale(du)).add(v.scale(dv)).add(cut.scale(0.05));
                 int x = floor(p.x()), y = floor(p.y()), z = floor(p.z());
-                if (!seen.add(Terrain.key(x, y, z))) { continue; }
+                long tk = Terrain.key(x, y, z);
+                long h = tk ^ (tk >>> 33);
+                h *= 0xff51afd7ed558ccdL;
+                int slot = (int) (h ^ (h >>> 33)) & seenMask;
+                boolean fresh = false;
+                while (true) {
+                    if (!seenUsed[slot]) { seenUsed[slot] = true; seenKeys[slot] = tk; fresh = true; break; }
+                    if (seenKeys[slot] == tk) { break; }
+                    slot = (slot + 1) & seenMask;
+                }
+                if (!fresh) { continue; }
                 Terrain.Cell c = t.cell(x, y, z);
                 if (c == null) { continue; }
                 if (!c.diggable()) { wall = true; continue; }
                 Material m = c.material();
                 if (m.isRock() && m.compressivePa() > hardest) { hardest = m.compressivePa(); tensile = m.tensilePa(); }
                 if (!m.isRock()) { soft = m; }
-                cells.add(new int[]{x, y, z});
+                int off = cellCount * 3;
+                if (off + 3 > cellCoords.length) { cellCoords = java.util.Arrays.copyOf(cellCoords, cellCoords.length * 2); }
+                cellCoords[off] = x; cellCoords[off + 1] = y; cellCoords[off + 2] = z;
+                cellCount++;
             }
         }
         RigidBodyState s = step.state();
         Vec3d offset = centre.subtract(s.position());
         if (wall && advance > 0) { step.damper(offset, cut, WALL_NS_PER_M * samples, 0); }
-        if (cells.isEmpty()) { step.diagnostic(tool.name() + "ThrustN", 0); return 0; }
+        if (cellCount == 0) { step.diagnostic(tool.name() + "ThrustN", 0); return 0; }
         double turn = Math.max(Math.abs(omega) / (2 * Math.PI), 1e-3);
         double penetration = Math.min(advance / turn, face.discDiameterM() / 4);
         double thrust, torque;
@@ -240,7 +261,11 @@ public final class ToolCutter {
         if (!full && advance > 0) {
             double bank = Math.PI * radius * radius * advance * dt;
             cut3 = bank;
-            for (int[] c : cells) { step.cut(tool.name(), c[0], c[1], c[2], bank / cells.size(), tool.hold()); }
+            double share = bank / cellCount;
+            for (int k = 0; k < cellCount; k++) {
+                int off = k * 3;
+                step.cut(tool.name(), cellCoords[off], cellCoords[off + 1], cellCoords[off + 2], share, tool.hold());
+            }
         }
         step.diagnostic(tool.name() + "ThrustN", thrust);
         step.diagnostic(tool.name() + "TorqueNm", torque);

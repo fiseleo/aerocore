@@ -34,4 +34,14 @@ public final class Cable {
     public static double lossW(double currentA, double lengthM, double sectionMm2) {
         return 3 * currentA * currentA * COPPER_OHM_MM2_PER_M * lengthM / sectionMm2;
     }
+
+    /** Power a two-conductor DC cable carries continuously at voltage (V), W (0.44). */
+    public static double dcPowerW(double sectionMm2, double volts) {
+        return Math.max(0, volts) * ampacityA(sectionMm2);
+    }
+
+    /** Resistive loss of a two-conductor DC run (supply + return) carrying current (A) over one-way length (m), W (0.44). */
+    public static double dcLossW(double currentA, double lengthM, double sectionMm2) {
+        return 2 * currentA * currentA * COPPER_OHM_MM2_PER_M * lengthM / sectionMm2;
+    }
 }

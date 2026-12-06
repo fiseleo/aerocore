@@ -139,4 +139,48 @@ public final class MachineryGameTests {
             h.succeed();
         });
     }
+
+    /** 0.44: per-sphere obstacle collection yields the same static contacts as scanning the whole region while collecting far fewer boxes for a long boom. */
+    @GameTest(templateNamespace = "aerocore", template = "hull_pool", timeoutTicks = 40, batch = "aerocore_machinery_perf")
+    public static void perSphereObstaclesMatchMonolithicContacts(GameTestHelper h) {
+        for (int x = 0; x < 24; x++) for (int z = 0; z < 16; z++) { h.setBlock(new BlockPos(x, 0, z), Blocks.STONE); }
+        h.setBlock(new BlockPos(10, 1, 8), Blocks.STONE_SLAB);
+        BlockPos o = h.absolutePos(BlockPos.ZERO);
+        PartVehicle v = machine(h, 6);
+        var base = new dev.mcmod.aerocore.api.CollisionSphere(Vec3d.ZERO, 0.6);
+        var tip = new dev.mcmod.aerocore.api.CollisionSphere(new Vec3d(14, 12, 0), 0.3);
+        var shape = List.of(base, tip);
+        var props = new dev.mcmod.aerocore.api.RigidBodyProperties(5000, Vec3d.ZERO, dev.mcmod.aerocore.api.InertiaTensor.box(5000, new Vec3d(4, 2, 2)));
+        var st = new dev.mcmod.aerocore.api.RigidBodyState(new Vec3d(o.getX() + 6, o.getY() + 1.55, o.getZ() + 8), Vec3d.ZERO, Orientation.IDENTITY, Vec3d.ZERO);
+        var region = new net.minecraft.world.phys.AABB(o.getX() + 4, o.getY() - 1, o.getZ() + 6, o.getX() + 22, o.getY() + 15, o.getZ() + 10);
+        var all = dev.mcmod.aerocore.neoforge.probe.WorldObstacles.collect(v, region);
+        var slim = dev.mcmod.aerocore.neoforge.probe.WorldObstacles.collectForSpheres(v, st, props, shape, new double[]{1.0, 1.0}, region);
+        h.assertTrue(slim.size() < all.size(), "per-sphere collection skips empty ground far from the spheres: " + slim.size() + " vs " + all.size());
+        var cAll = dev.mcmod.aerocore.api.ContactSolver.generate(st, props, shape, all, PartVehicle.SUBSTEP);
+        var cSlim = dev.mcmod.aerocore.api.ContactSolver.generate(st, props, shape, slim, PartVehicle.SUBSTEP);
+        h.assertTrue(cAll.size() == cSlim.size() && !cSlim.isEmpty(), "contact count matches: " + cSlim.size() + " vs " + cAll.size());
+        h.succeed();
+    }
+
+    /** 0.44: analytical full-cube slab raycasts in WorldGround match top, side, angled, slab and inside-start rays. */
+    @GameTest(templateNamespace = "aerocore", template = "hull_pool", timeoutTicks = 40, batch = "aerocore_machinery_perf")
+    public static void worldGroundFastCubeMatchesExpectedHits(GameTestHelper h) {
+        h.setBlock(new BlockPos(5, 1, 5), Blocks.STONE);
+        h.setBlock(new BlockPos(7, 1, 5), Blocks.STONE_SLAB);
+        BlockPos stone = h.absolutePos(new BlockPos(5, 1, 5));
+        BlockPos slab = h.absolutePos(new BlockPos(7, 1, 5));
+        WorldGround g = new WorldGround(h.getLevel());
+        var top = g.cast(new Vec3d(stone.getX() + 0.5, stone.getY() + 1.4, stone.getZ() + 0.5), Vec3d.Y.scale(-1), 1.0);
+        h.assertTrue(top != null && Math.abs(top.distanceM() - 0.4) < 1e-9 && top.normal().y() == 1, "top face hit: " + top);
+        var side = g.cast(new Vec3d(stone.getX() - 0.3, stone.getY() + 0.5, stone.getZ() + 0.5), Vec3d.X, 1.0);
+        h.assertTrue(side != null && Math.abs(side.distanceM() - 0.3) < 1e-9 && side.normal().x() == -1, "west side hit: " + side);
+        Vec3d diag = new Vec3d(1, -1, 0).normalized();
+        var angled = g.cast(new Vec3d(stone.getX() + 0.1, stone.getY() + 1.2, stone.getZ() + 0.5), diag, 1.0);
+        h.assertTrue(angled != null && Math.abs(angled.distanceM() - 0.2 * Math.sqrt(2)) < 1e-9 && angled.normal().y() == 1, "angled top hit: " + angled);
+        var inside = g.cast(new Vec3d(stone.getX() + 0.5, stone.getY() + 0.5, stone.getZ() + 0.5), Vec3d.Y.scale(-1), 1.0);
+        h.assertTrue(inside != null && inside.distanceM() == 0, "inside fallback hit: " + inside);
+        var slabHit = g.cast(new Vec3d(slab.getX() + 0.5, slab.getY() + 1.2, slab.getZ() + 0.5), Vec3d.Y.scale(-1), 1.0);
+        h.assertTrue(slabHit != null && Math.abs(slabHit.distanceM() - 0.7) < 1e-6 && slabHit.normal().y() == 1, "slab hit: " + slabHit);
+        h.succeed();
+    }
 }

@@ -30,6 +30,8 @@ public final class VehiclePose {
     private final List<Vec3d> radiationPoints, seats;
     private final List<WorldBox> deck;
     private final Vec3d[] tankCentre, holdCentre, rotorAxis, rotorPosition, jointOrigin, jointAxis;
+    /** 0.44: lazily cached static (part-only) mass properties moved by each joint at this pose. */
+    private final MassProperties[] partSubtree;
 
     private VehiclePose(Vehicle vehicle, double[] values, Vec3d[] position, Orientation[] rotation, MassProperties[] partMass, MassProperties total,
                         RigidBodyProperties properties, List<CollisionSphere> collision, int[] collisionOwner, List<Vec3d> radiationPoints, List<Vec3d> seats,
@@ -38,11 +40,24 @@ public final class VehiclePose {
         this.properties = properties; this.collision = collision; this.collisionOwner = collisionOwner; this.radiationPoints = radiationPoints;
         this.seats = seats; this.deck = deck; this.tankCentre = tankCentre; this.holdCentre = holdCentre; this.rotorAxis = rotorAxis;
         this.rotorPosition = rotorPosition; this.jointOrigin = jointOrigin; this.jointAxis = jointAxis;
+        this.partSubtree = jointOrigin.length == 0 ? null : new MassProperties[jointOrigin.length];
     }
 
     /** The joint values (Vehicle.joints order) this pose is for (a copy). */
     public double[] values() { return values.clone(); }
+    /** 0.44: whether this pose is for the exact joint values (avoids copying values()). */
+    public boolean matches(double[] q) { return java.util.Arrays.equals(values, q); }
     double value(int joint) { return values[joint]; }
+    /** 0.44: combined static mass properties of the parts carried by joint j at this pose (without fuel or cargo). */
+    MassProperties partSubtree(int joint) {
+        MassProperties cached = partSubtree[joint];
+        if (cached != null) { return cached; }
+        List<MassProperties> masses = new ArrayList<>();
+        for (int i = 0; i < partMass.length; i++) { if (vehicle.moves(joint, i)) { masses.add(partMass[i]); } }
+        MassProperties combined = MassProperties.combine(masses);
+        partSubtree[joint] = combined;
+        return combined;
+    }
     /** Where installed part i's frame origin sits (vehicle frame). */
     public Vec3d position(int part) { return position[part]; }
     /** Installed part i's frame turned into the vehicle frame. */

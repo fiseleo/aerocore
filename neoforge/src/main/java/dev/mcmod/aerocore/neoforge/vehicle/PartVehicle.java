@@ -181,9 +181,13 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
     private VehicleContacts.Scrape clientScrape;
     /** 0.42: the parts' conditions (0..1, installed order) and the holds' cargo (kg) as the client last heard. */
     private double[] clientUsed = new double[0], clientHoldKg = new double[0];
-    /** 0.43: the joints' values the server sent (DISPLAY "j") and the ones before, and the pose they make on this client. */
-    private double[] clientJoints = new double[0], previousClientJoints = new double[0];
-    private VehiclePose clientPose;
+    /** 0.44: onboard battery SoC (0..1 per store), total net battery power (W, + discharge / - charge) and primary bus voltage (V) as synced. */
+    private double[] clientBatterySoc = new double[0];
+    private double clientBatteryNetW, clientBusVoltageV;
+    /** 0.43/0.44: the joints' values last synced (DISPLAY "j"), as drawn this tick and the tick before, and cached poses. */
+    private double[] syncedJoints = new double[0], clientJoints = new double[0], previousClientJoints = new double[0];
+    private VehiclePose clientPose, interpolatedPose;
+    private float interpolatedTick = Float.NaN;
 
     public PartVehicle(EntityType<? extends PartVehicle> type, Level level) {
         super(type, level);
@@ -422,6 +426,78 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
         publish();
     }
 
+    // ----- 0.44: onboard batteries & named DC electric buses (shared by M2/M4/M6) -----
+
+    /** Number of onboard electrical energy stores (Vehicle.batteries). */
+    public int batteryCount() { return vehicle == null ? 0 : vehicle.batteries().size(); }
+
+    /** Nominal capacity of battery store {@code index}, J. */
+    public double batteryCapacityJ(int index) {
+        return vehicle == null || index < 0 || index >= vehicle.batteries().size() ? 0 : vehicle.batteries().get(index).store().capacityJ();
+    }
+
+    /** Stored energy in battery store {@code index}, J (server: exact; client: reconstructed from 0.1 % SoC). */
+    public double batteryJ(int index) {
+        if (!level().isClientSide && state != null && index >= 0 && index < state.batteryCount()) { return state.batteryJ(index); }
+        return index >= 0 && index < clientBatterySoc.length ? clientBatterySoc[index] * batteryCapacityJ(index) : 0;
+    }
+
+    /** State of charge (0..1) of battery store {@code index}. Both sides. */
+    public double batterySoc(int index) {
+        if (!level().isClientSide && state != null && index >= 0 && index < state.batteryCount()) { return state.batterySoc(index); }
+        return index >= 0 && index < clientBatterySoc.length ? clientBatterySoc[index] : 0;
+    }
+
+    /** Total stored energy across all onboard battery stores, J. Both sides. */
+    public double totalBatteryJ() {
+        if (!level().isClientSide && state != null) { return state.totalBatteryJ(); }
+        double s = 0;
+        for (int k = 0; k < batteryCount(); k++) { s += batteryJ(k); }
+        return s;
+    }
+
+    /** Total nominal battery capacity across all onboard battery stores, J. Both sides. */
+    public double totalBatteryCapacityJ() {
+        if (vehicle == null) { return 0; }
+        double s = 0;
+        for (Vehicle.Battery b : vehicle.batteries()) { s += b.store().capacityJ(); }
+        return s;
+    }
+
+    /** Overall state of charge (0..1) across all onboard batteries (-1 when none). Both sides. */
+    public double totalBatterySoc() {
+        double cap = totalBatteryCapacityJ();
+        return cap > 0 ? Math.clamp(totalBatteryJ() / cap, 0, 1) : -1;
+    }
+
+    /** Server: transfers {@code deltaJ} (+ charge, - discharge) across onboard batteries; returns net J moved. */
+    public double chargeBatteries(double deltaJ) {
+        if (state == null || state.batteryCount() == 0 || !Double.isFinite(deltaJ)) { return 0; }
+        double moved = state.chargeBatteries(deltaJ);
+        if (Math.abs(moved) > 1e-6) { publish(); }
+        return moved;
+    }
+
+    /** Net battery power across DC buses (+ discharging, - charging), W. Both sides. */
+    public double electricBatteryNetW() {
+        if (!level().isClientSide && state != null) {
+            double s = 0;
+            for (String b : state.electricBuses()) { s += state.electricPowers(b)[2]; }
+            return s;
+        }
+        return clientBatteryNetW;
+    }
+
+    /** Primary active DC bus voltage, V (0 when no electric bus is active). Both sides. */
+    public double electricVoltageV() {
+        if (!level().isClientSide && state != null) {
+            double v = 0;
+            for (String b : state.electricBuses()) { v = Math.max(v, state.electricVoltage(b)); }
+            return v;
+        }
+        return clientBusVoltageV;
+    }
+
     /**
      * Server (0.42): something hurt this vehicle: an attack, a projectile, an explosion (vanilla's hurt()). Not fire or
      * lava: the vehicle entity types are fire-immune, so vanilla never hurts them by burning; a mod that burns parts
@@ -591,23 +667,34 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
 
     /**
      * 0.43: the vehicle's geometry as it stands: its joints' pose (VehiclePose; the compiled geometry for a vehicle
-     * without joints). The server's is the state's, a client's the last values the server sent.
+     * without joints). The server's is the state's, a client's the last values stepped on this client.
      */
     public VehiclePose pose() {
         if (vehicle == null) { throw new IllegalStateException("No vehicle"); }
         if (!level().isClientSide) { return state != null ? state.pose() : vehicle.restPose(); }
         if (clientJoints.length == 0) { return vehicle.restPose(); }
-        if (clientPose == null || !java.util.Arrays.equals(clientPose.values(), clientJoints)) { clientPose = vehicle.pose(clientJoints); }
+        if (clientPose == null || !clientPose.matches(clientJoints)) { clientPose = vehicle.pose(clientJoints); }
         return clientPose;
     }
 
-    /** 0.43: the pose between the last two the server sent, at a partial tick (a client's drawing); pose() on the server. */
+    /** 0.43/0.44: the pose between the last two client ticks, cached per partial tick; pose() on the server. */
     public VehiclePose pose(float partialTick) {
         if (!level().isClientSide || clientJoints.length == 0 || java.util.Arrays.equals(previousClientJoints, clientJoints)) { return pose(); }
-        double t = Math.clamp(partialTick, 0, 1);
+        float clamped = Math.clamp(partialTick, 0, 1);
+        if (interpolatedPose != null && Float.compare(interpolatedTick, clamped) == 0) { return interpolatedPose; }
         double[] q = new double[clientJoints.length];
-        for (int k = 0; k < q.length; k++) { q[k] = previousClientJoints[k] + t * (clientJoints[k] - previousClientJoints[k]); }
-        return vehicle.pose(q);
+        for (int k = 0; k < q.length; k++) { q[k] = previousClientJoints[k] + clamped * (clientJoints[k] - previousClientJoints[k]); }
+        interpolatedPose = vehicle.pose(q);
+        interpolatedTick = clamped;
+        return interpolatedPose;
+    }
+
+    /** 0.44: joint j's value (rad or m), interpolated within the tick on clients without rebuilding VehiclePose. */
+    public double jointValue(int joint, float partialTick) {
+        if (joint < 0) { return 0; }
+        if (!level().isClientSide) { return state != null && vehicle != null && joint < vehicle.joints().size() ? state.jointValue(joint) : 0; }
+        if (joint >= clientJoints.length) { return 0; }
+        return previousClientJoints[joint] + (clientJoints[joint] - previousClientJoints[joint]) * Math.clamp(partialTick, 0, 1);
     }
 
     public Orientation visualOrientation(float partialTick) {
@@ -646,7 +733,8 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
             clientRotorSpeeds = new double[rotors]; rotorAngles = new double[rotors]; previousRotorAngles = new double[rotors];
             int values = vehicle.shownValues();
             syncedShown = new double[values]; shown = new double[values]; previousShown = new double[values];
-            clientJoints = vehicle.restPose().values(); previousClientJoints = clientJoints.clone(); clientPose = null;
+            syncedJoints = vehicle.restPose().values(); clientJoints = syncedJoints.clone(); previousClientJoints = syncedJoints.clone();
+            clientPose = null; interpolatedPose = null; interpolatedTick = Float.NaN;
             // Start building the hull's wake (drawn here too) before the first tick asks for it.
             wakeDesign();
         } catch (RuntimeException e) {
@@ -688,14 +776,46 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
             // 0.42: conditions in per cent and cargo in kg; neither is written while all are zero
             clientUsed = m.get("u") instanceof List<?> u ? numbers(u, 0.01) : new double[0];
             clientHoldKg = m.get("h") instanceof List<?> h ? numbers(h, 1) : new double[0];
-            // 0.43: the joints (radians or metres); the last ones are kept to draw between them
-            if (m.get("j") instanceof List<?> j && j.size() == clientJoints.length) {
-                previousClientJoints = clientJoints.clone();
-                clientJoints = numbers(j, 1);
+            // 0.43/0.44: the joints (radians or metres); shifted into clientJoints / previousClientJoints each client tick so stops settle cleanly
+            if (m.get("j") instanceof List<?> j && j.size() == syncedJoints.length) {
+                syncedJoints = numbers(j, 1);
+            }
+            // 0.44: electric telemetry [netKw, busVolts, socPermille...] when present
+            if (m.get("e") instanceof List<?> e && e.size() >= 2) {
+                clientBatteryNetW = e.get(0) instanceof Number n ? n.doubleValue() * 1000.0 : 0;
+                clientBusVoltageV = e.get(1) instanceof Number n ? n.doubleValue() : 0;
+                double[] soc = new double[e.size() - 2];
+                for (int i = 0; i < soc.length; i++) {
+                    soc[i] = e.get(i + 2) instanceof Number n ? Math.clamp(n.doubleValue() * 0.001, 0, 1) : 0;
+                }
+                clientBatterySoc = soc;
+            } else {
+                clientBatteryNetW = 0;
+                clientBusVoltageV = 0;
+                clientBatterySoc = new double[0];
             }
         } catch (RuntimeException ignored) {
             // A malformed display update only affects animation.
         }
+    }
+
+    /** 0.44: shifts synced joint values into clientJoints/previousClientJoints once per client tick so stopped joints settle without jitter. */
+    void advanceClientJoints() {
+        System.arraycopy(clientJoints, 0, previousClientJoints, 0, clientJoints.length);
+        System.arraycopy(syncedJoints, 0, clientJoints, 0, clientJoints.length);
+        interpolatedPose = null;
+    }
+
+    /** 0.44: current joint rates when at least one joint is moving, or null when all joints are stationary (zero allocation at rest). */
+    private double[] movingJointRates() {
+        int n = vehicle.joints().size();
+        if (n == 0) { return null; }
+        boolean any = false;
+        for (int j = 0; j < n; j++) { if (state.jointRate(j) != 0) { any = true; break; } }
+        if (!any) { return null; }
+        double[] rates = new double[n];
+        for (int j = 0; j < n; j++) { rates[j] = state.jointRate(j); }
+        return rates;
     }
 
     private static double[] numbers(List<?> list, double scale) {
@@ -723,6 +843,7 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
             else if (lerpSteps > 0) { setPos(position().lerp(targetPosition, 1.0 / lerpSteps--)); }
             System.arraycopy(shown, 0, previousShown, 0, shown.length);
             System.arraycopy(syncedShown, 0, shown, 0, shown.length);
+            if (clientJoints.length > 0) { advanceClientJoints(); }
             for (int i = 0; i < rotorAngles.length; i++) {
                 previousRotorAngles[i] = rotorAngles[i];
                 rotorAngles[i] += clientRotorSpeeds[i] * MinecraftUnits.TICK_SECONDS;
@@ -803,7 +924,24 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
             region = envelope(s.position(), s.orientation()).inflate(2 * travel + 1);
             corridor = List.of(region);
             if (!loaded(region)) { publish(); return false; }   // wait for the chunks (0.28: the motion is kept, no longer zeroed)
-            collision = new FloatingBodyDynamics.Collision(pose.collision(), WorldObstacles.collect(this, region), vehicle.contactMaterial());
+            List<CollisionSphere> spheres = pose.collision();
+            List<WorldBox> obstacles;
+            if (spheres.isEmpty()) {
+                obstacles = List.of();
+            } else {
+                double linSpeed = s.velocity().length(), angSpeed = s.angularVelocity(pose.properties()).length();
+                Vec3d com = pose.properties().centerOfMassLocal();
+                double[] jointRates = movingJointRates();
+                double[] margins = new double[spheres.size()];
+                for (int k = 0; k < spheres.size(); k++) {
+                    CollisionSphere cs = spheres.get(k);
+                    double r = cs.centerLocal().subtract(com).length() + cs.radiusM();
+                    double jSpeed = jointRates == null ? 0 : pose.relativeVelocity(pose.collisionOwner(k), cs.centerLocal(), jointRates).length();
+                    margins[k] = 2 * (linSpeed + angSpeed * r + jSpeed) * MinecraftUnits.TICK_SECONDS + 1;
+                }
+                obstacles = WorldObstacles.collectForSpheres(this, s, pose.properties(), spheres, margins, region);
+            }
+            collision = new FloatingBodyDynamics.Collision(spheres, obstacles, vehicle.contactMaterial());
         }
         startTime = server.getGameTime() * MinecraftUnits.TICK_SECONDS;
         Vec3d origin = state.origin();
@@ -1069,6 +1207,8 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
             Double value = leader.controls.get(channel);
             if (value != null) { controls.put(channel, value); } else { controls.remove(channel); }
         }
+        // 0.44 (M3): cross-coupling PTO speed/torque exchange (no-op when neither vehicle carries a PtoShaftPart)
+        Coupling.exchangePto(leader.state, leader.controls, state, controls);
     }
 
     private Vec3d position3() { return state != null ? state.body().position() : new Vec3d(getX(), getY(), getZ()); }
@@ -1295,7 +1435,11 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
         }
         if (!vehicle.tanks().isEmpty()) {
             List<Object> tanks = new ArrayList<>();
-            for (int k = 0; k < vehicle.tanks().size(); k++) { tanks.add(List.of(Math.rint(state.tankKg(k) * 10) / 10, state.tankFuel(k))); }
+            for (int k = 0; k < vehicle.tanks().size(); k++) {
+                double kg = state.tankKg(k);
+                double rounded = kg < 10.0 ? Math.rint(kg * 100) / 100 : Math.rint(kg * 10) / 10;
+                tanks.add(List.of(rounded, state.tankFuel(k)));
+            }
             display.put("f", tanks);
         }
         // 0.42: conditions in whole per cent and cargo in whole kg, each only when something is not zero
@@ -1317,6 +1461,19 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
             List<Object> list = new ArrayList<>();
             for (double value : state.jointValues()) { list.add(Math.rint(value * 1e4) / 1e4); }
             display.put("j", list);
+        }
+        // 0.44: electric bus & battery telemetry [netKw (0.1 kW steps), busVolts (whole V), socPermille...] — omitted for non-electric vehicles
+        if (state.batteryCount() > 0 || !state.electricBuses().isEmpty()) {
+            double netW = 0, maxV = 0;
+            for (String b : state.electricBuses()) {
+                netW += state.electricPowers(b)[2];
+                maxV = Math.max(maxV, state.electricVoltage(b));
+            }
+            List<Object> list = new ArrayList<>(2 + state.batteryCount());
+            list.add(Math.rint(netW / 100.0) / 10.0);
+            list.add((double) Math.round(maxV));
+            for (int k = 0; k < state.batteryCount(); k++) { list.add((double) Math.round(state.batterySoc(k) * 1000.0)); }
+            display.put("e", list);
         }
         // 0.37: the true velocity (2 cm/s steps: one at rest sends nothing new) and scraping
         Vec3d v = s.velocity();

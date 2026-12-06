@@ -25,6 +25,15 @@ public record Battery(double capacityJ, double chargeEfficiency, double discharg
     /** A flooded lead-acid battery of a capacity (kWh): 0.91 each way (83 % round trip), C/5, 35 Wh/kg. */
     public static Battery leadAcid(double kWh) { return new Battery(kWh * J_PER_KWH, 0.91, 0.91, 0.2, kWh * 1000 / 35); }
 
+    /** A lithium iron phosphate (LFP) pack preset (0.44): ~95 % round trip, 3.5 C discharge, ~140 Wh/kg pack. */
+    public static Battery lfp(double kWh) { return TractionBattery.of(TractionBattery.Chemistry.LFP, kWh, 400).summary(); }
+
+    /** An NMC 811 lithium-ion pack preset (0.44): ~95 % round trip, 4.5 C discharge, ~207 Wh/kg pack. */
+    public static Battery nmc(double kWh) { return TractionBattery.of(TractionBattery.Chemistry.NMC, kWh, 400).summary(); }
+
+    /** A solid-state lithium-metal pack preset (0.44): ~96 % round trip, 5 C discharge, ~312 Wh/kg pack. */
+    public static Battery solidState(double kWh) { return TractionBattery.of(TractionBattery.Chemistry.SOLID_STATE, kWh, 800).summary(); }
+
     /** The largest power in or out, W. */
     public double maxPowerW() { return maxCRatePerHour * capacityJ / 3600; }
 

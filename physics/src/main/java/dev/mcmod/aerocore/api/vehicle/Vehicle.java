@@ -47,6 +47,9 @@ public final class Vehicle {
     /** A cargo hold in the vehicle (0.42): its part (installed index), id ("part.hold"), the part's hold and its centre in the vehicle frame. */
     public record Hold(int part, String id, Part.Hold hold, Vec3d centre) {}
 
+    /** An electrical energy store in the vehicle (0.44): its part (installed index), id ("part.store") and the part's store. */
+    public record Battery(int part, String id, Part.EnergyStore store) {}
+
     /**
      * The vehicle's twisting frame (0.33): its part (installed index), the stations along the vehicle's x, their twist
      * stiffness (FrameTwist) and their shares of the vehicle's mass (each part's at its centre, split between the stations
@@ -81,6 +84,9 @@ public final class Vehicle {
     /** Where each part's condition values start (Part.conditions, by installed index), and how many there are in all (0.42). */
     private final int[] firstCondition;
     private final int conditions;
+    /** 0.44: onboard electrical energy stores (Part.energyStores), in installed order; empty when unused. */
+    private final List<Battery> batteries;
+    private final int[] firstBattery;
     /** 0.43: the part each is attached to (-1 at the root), its placement there, its own joint (-1 none), the joints above it (root first, its own last). */
     private final int[] parent, jointOf;
     private final Mount[] relative;
@@ -105,6 +111,13 @@ public final class Vehicle {
             n += names.size();
         }
         conditions = n;
+        firstBattery = new int[installed.size()];
+        List<Battery> bs = new ArrayList<>();
+        for (Installed i : installed) {
+            firstBattery[i.index()] = bs.size();
+            for (Part.EnergyStore es : i.part().energyStores()) { bs.add(new Battery(i.index(), i.id() + "." + es.name(), es)); }
+        }
+        batteries = bs.isEmpty() ? List.of() : List.copyOf(bs);
         this.parent = parent; this.relative = relative;
         jointOf = new int[installed.size()];
         java.util.Arrays.fill(jointOf, -1);
@@ -175,6 +188,10 @@ public final class Vehicle {
     public List<Tank> tanks() { return tanks; }
     /** Cargo holds of all parts, in installed order (0.42). */
     public List<Hold> holds() { return holds; }
+    /** Electrical energy stores of all parts, in installed order (0.44). */
+    public List<Battery> batteries() { return batteries; }
+    /** Where a part's electrical energy stores start in {@link #batteries()} (by installed index, 0.44). */
+    public int firstBattery(int part) { return firstBattery[part]; }
     /** Total condition values of all parts (Part.conditions), in installed order (0.42). */
     public int conditions() { return conditions; }
     /** Where a part's condition values start (by installed index). */

@@ -1,12 +1,11 @@
 package dev.mcmod.aerocore.neoforge.vehicle;
 
 import dev.mcmod.aerocore.api.ground.Terrain;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -14,6 +13,7 @@ import java.util.Objects;
  * mod's rule: it registers a resolver (BlockState and position to a Terrain.Cell, or null for none); with none
  * registered nothing is diggable ground and tools find nothing. Blocks in chunks that are not loaded are nothing (it
  * never loads a chunk). Cells are kept until clear() (PartVehicle clears them every tick, as WorldGround's).
+ * 0.44: uses Long2ObjectOpenHashMap and a reusable MutableBlockPos to avoid boxing Long/BlockPos per tool sample.
  */
 public final class WorldTerrain implements Terrain {
     /** What a block is to a tool: its material, or null (air, water, a plant). */
@@ -28,7 +28,8 @@ public final class WorldTerrain implements Terrain {
     public static boolean active() { return resolver != null; }
 
     private final Level level;
-    private final Map<Long, Terrain.Cell> cells = new HashMap<>();
+    private final Long2ObjectOpenHashMap<Terrain.Cell> cells = new Long2ObjectOpenHashMap<>();
+    private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private static final Terrain.Cell NONE = new Terrain.Cell("", dev.mcmod.aerocore.api.earthmoving.Material.LOAM, false, 1);
 
     public WorldTerrain(Level level) { this.level = level; }
@@ -42,8 +43,13 @@ public final class WorldTerrain implements Terrain {
         long key = BlockPos.asLong(x, y, z);
         Terrain.Cell c = cells.get(key);
         if (c == null) {
-            BlockPos pos = new BlockPos(x, y, z);
-            c = level.isLoaded(pos) ? r.resolve(level, pos, level.getBlockState(pos)) : null;
+            cursor.set(x, y, z);
+            if (!level.isLoaded(cursor)) {
+                c = null;
+            } else {
+                BlockState state = level.getBlockState(cursor);
+                c = state.isAir() ? null : r.resolve(level, cursor.immutable(), state);
+            }
             cells.put(key, c == null ? NONE : c);
             return c;
         }

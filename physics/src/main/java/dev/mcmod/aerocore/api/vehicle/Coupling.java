@@ -37,7 +37,69 @@ public record Coupling(Kind kind, Vec3d leaderPoint, Vec3d followerPoint, Vec3d 
      * inextensible: the stiffness of a length L is E A / L) and a damper ropeDampingNs (N s/m), with no stops: the load
      * swings. The length may change while it hangs (ContactSolver.Joint's length and reel rate: a winch).
      */
-    public enum Kind { BALL, FIFTH_WHEEL, ROPE }
+    public enum Kind { BALL, FIFTH_WHEEL, ROPE, THREE_POINT, RAIL_COUPLER }
+
+    /** 0.44 (M3): control channels carrying cross-coupling PTO speed (rad/s) and load reaction torque (N m). */
+    public static final String PTO_SPEED_CHANNEL = "pto_speed_rad";
+    public static final String PTO_LOAD_CHANNEL = "pto_load_nm";
+
+    /**
+     * 0.44 (M3): ISO 730 three-point hitch (Category I/II/III): rear linkage holding an implement square in roll
+     * (adjustable spring/rigid) with tight yaw sway stops (+/- 8 deg) and vertical pitch travel for raise/lower.
+     */
+    public static Coupling threePoint(Vec3d leaderPoint, Vec3d followerPoint, double pitchLimitRad) {
+        double p = Math.clamp(pitchLimitRad, Math.toRadians(5), Math.toRadians(60));
+        return new Coupling(Kind.THREE_POINT, leaderPoint, followerPoint, Vec3d.Z, Vec3d.Y,
+                p, Math.toRadians(8), 0, Double.POSITIVE_INFINITY, 0, 0.35,
+                List.of("pto_engage", "lower", "active", "brake"), false);
+    }
+
+    /**
+     * 0.44 (M6): Railway automatic knuckle / Scharfenberg coupler forwarding MU throttle, reverser, horn,
+     * pantograph &amp; Westinghouse automatic air-brake pipe pressure ({@code brake_pipe_bar}) along consists.
+     */
+    public static Coupling railCoupler(Vec3d leaderPoint, Vec3d followerPoint, double maxYawRad) {
+        double y = Math.clamp(maxYawRad, Math.toRadians(5), Math.toRadians(45));
+        return new Coupling(Kind.RAIL_COUPLER, leaderPoint, followerPoint, Vec3d.Z, Vec3d.Y,
+                Math.toRadians(12), y, Math.toRadians(6), 45_000, 4_000, 0.45,
+                List.of("throttle", "reverse", "brake", "handbrake", "horn", "pantograph",
+                        dev.mcmod.aerocore.api.rail.AirBrake.PIPE_CHANNEL), false);
+    }
+
+    /**
+     * 0.44 (M3): Copies cross-coupling PTO speed (leader OUTPUT -&gt; follower INPUT) and load reaction torque
+     * (follower INPUT -&gt; leader OUTPUT) between two coupled vehicle control maps from their last step diagnostics.
+     * No-op when neither vehicle carries a {@code PtoShaftPart}.
+     */
+    public static void exchangePto(VehicleState leaderState, Map<String, Double> leaderControls,
+                                   VehicleState followerState, Map<String, Double> followerControls) {
+        if (leaderState == null || followerState == null) { return; }
+        double outRad = 0.0;
+        boolean hasLeaderPto = false;
+        for (Vehicle.Installed i : leaderState.vehicle().installed()) {
+            if (i.part() instanceof dev.mcmod.aerocore.api.vehicle.part.PtoShaftPart p
+                    && p.role() == dev.mcmod.aerocore.api.vehicle.part.PtoShaftPart.Role.OUTPUT) {
+                hasLeaderPto = true;
+                Map<String, Double> d = leaderState.diagnostics().get(i.id());
+                if (d != null) { outRad = d.getOrDefault("ptoSpeedRad", 0.0); }
+                break;
+            }
+        }
+        if (!hasLeaderPto) { return; }
+        double loadNm = 0.0;
+        boolean hasFollowerPto = false;
+        for (Vehicle.Installed i : followerState.vehicle().installed()) {
+            if (i.part() instanceof dev.mcmod.aerocore.api.vehicle.part.PtoShaftPart p
+                    && p.role() == dev.mcmod.aerocore.api.vehicle.part.PtoShaftPart.Role.INPUT) {
+                hasFollowerPto = true;
+                Map<String, Double> d = followerState.diagnostics().get(i.id());
+                if (d != null) { loadNm += d.getOrDefault("torqueNm", 0.0); }
+            }
+        }
+        if (!hasFollowerPto) { return; }
+        followerControls.put(PTO_SPEED_CHANNEL, outRad);
+        leaderControls.put(PTO_LOAD_CHANNEL, loadNm);
+    }
 
     /** As before 0.43 (not a rope). */
     public Coupling(Kind kind, Vec3d leaderPoint, Vec3d followerPoint, Vec3d pitchAxis, Vec3d yawAxis,

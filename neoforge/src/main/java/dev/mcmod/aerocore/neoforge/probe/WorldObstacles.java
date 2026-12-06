@@ -1,16 +1,22 @@
 package dev.mcmod.aerocore.neoforge.probe;
 
+import dev.mcmod.aerocore.api.CollisionSphere;
 import dev.mcmod.aerocore.api.ContactMaterial;
+import dev.mcmod.aerocore.api.RigidBodyProperties;
+import dev.mcmod.aerocore.api.RigidBodyState;
 import dev.mcmod.aerocore.api.Vec3d;
 import dev.mcmod.aerocore.api.WorldBox;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 import java.util.ArrayList;
@@ -28,26 +34,101 @@ public final class WorldObstacles {
         List<WorldBox> boxes = new ArrayList<>();
         Level level = self.level();
         CollisionContext context = CollisionContext.of(self);
-        for (BlockPos pos : BlockPos.betweenClosed(Mth.floor(region.minX) - 1, Mth.floor(region.minY) - 1, Mth.floor(region.minZ) - 1,
-                Mth.floor(region.maxX) + 1, Mth.floor(region.maxY) + 1, Mth.floor(region.maxZ) + 1)) {
-            BlockState state = level.getBlockState(pos);
-            if (state.isAir()) { continue; }
-            VoxelShape shape = state.getCollisionShape(level, pos, context);
-            if (shape.isEmpty()) { continue; }
-            ContactMaterial material = BlockMaterials.of(state);
-            for (AABB box : shape.move(pos.getX(), pos.getY(), pos.getZ()).toAabbs()) {
-                if (box.intersects(region)) { boxes.add(new WorldBox(new Vec3d(box.minX, box.minY, box.minZ), new Vec3d(box.maxX, box.maxY, box.maxZ), material)); }
+        int x0 = Mth.floor(region.minX) - 1, z0 = Mth.floor(region.minZ) - 1, x1 = Mth.floor(region.maxX) + 1, z1 = Mth.floor(region.maxZ) + 1;
+        int y0 = Mth.floor(region.minY) - 1, y1 = Math.min(Mth.floor(region.maxY) + 1, maxHeight(level, x0, z0, x1, z1, Mth.floor(region.maxY) + 1));
+        if (y0 <= y1) {
+            BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+            for (int y = y0; y <= y1; y++) {
+                for (int x = x0; x <= x1; x++) {
+                    for (int z = z0; z <= z1; z++) {
+                        pos.set(x, y, z);
+                        addBlock(level, context, pos, region, boxes);
+                    }
+                }
             }
         }
-        for (VoxelShape shape : self.level().getEntityCollisions(self, region)) { for (AABB box : shape.toAabbs()) { boxes.add(box(box)); } }
-        WorldBorder border = self.level().getWorldBorder();
+        addEntitiesAndBorder(self, level, region, boxes);
+        return boxes;
+    }
+
+    /**
+     * 0.44: collects static obstacles only within each collision sphere's inflated reach (clamped to region), skipping
+     * empty sky inside a tall or long-boomed machine's monolithic AABB while retaining a 1-block neighbour ring for
+     * ContactSolver's internal-edge suppression.
+     */
+    public static List<WorldBox> collectForSpheres(Entity self, RigidBodyState state, RigidBodyProperties props,
+                                                   List<CollisionSphere> shape, double[] margins, AABB region) {
+        List<WorldBox> boxes = new ArrayList<>();
+        Level level = self.level();
+        CollisionContext context = CollisionContext.of(self);
+        int rx0 = Mth.floor(region.minX) - 1, ry0 = Mth.floor(region.minY) - 1, rz0 = Mth.floor(region.minZ) - 1;
+        int rx1 = Mth.floor(region.maxX) + 1, ry1 = Mth.floor(region.maxY) + 1, rz1 = Mth.floor(region.maxZ) + 1;
+        LongOpenHashSet seen = new LongOpenHashSet();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int k = 0; k < shape.size(); k++) {
+            CollisionSphere sphere = shape.get(k);
+            Vec3d center = state.position().add(state.worldOffset(props, sphere.centerLocal()));
+            double reach = sphere.radiusM() + margins[k];
+            int x0 = Math.max(rx0, Mth.floor(center.x() - reach) - 1);
+            int x1 = Math.min(rx1, Mth.floor(center.x() + reach) + 1);
+            int z0 = Math.max(rz0, Mth.floor(center.z() - reach) - 1);
+            int z1 = Math.min(rz1, Mth.floor(center.z() + reach) + 1);
+            int y0 = Math.max(ry0, Mth.floor(center.y() - reach) - 1);
+            int y1 = Math.min(ry1, Mth.floor(center.y() + reach) + 1);
+            if (x0 > x1 || z0 > z1 || y0 > y1) { continue; }
+            if (y1 - y0 > 4) { y1 = Math.min(y1, maxHeight(level, x0, z0, x1, z1, y1)); }
+            for (int y = y0; y <= y1; y++) {
+                for (int x = x0; x <= x1; x++) {
+                    for (int z = z0; z <= z1; z++) {
+                        if (!seen.add(BlockPos.asLong(x, y, z))) { continue; }
+                        pos.set(x, y, z);
+                        addBlock(level, context, pos, region, boxes);
+                    }
+                }
+            }
+        }
+        addEntitiesAndBorder(self, level, region, boxes);
+        return boxes;
+    }
+
+    private static int maxHeight(Level level, int x0, int z0, int x1, int z1, int fallback) {
+        int top = level.getMinBuildHeight();
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                if (!level.hasChunk(x >> 4, z >> 4)) { return fallback; }
+                top = Math.max(top, level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z));
+            }
+        }
+        return top;
+    }
+
+    private static void addBlock(Level level, CollisionContext context, BlockPos.MutableBlockPos pos, AABB region, List<WorldBox> boxes) {
+        BlockState state = level.getBlockState(pos);
+        if (state.isAir()) { return; }
+        VoxelShape shape = state.getCollisionShape(level, pos, context);
+        if (shape.isEmpty()) { return; }
+        ContactMaterial material = BlockMaterials.of(state);
+        int bx = pos.getX(), by = pos.getY(), bz = pos.getZ();
+        if (shape == Shapes.block()) {
+            if (bx + 1 > region.minX && bx < region.maxX && by + 1 > region.minY && by < region.maxY && bz + 1 > region.minZ && bz < region.maxZ) {
+                boxes.add(new WorldBox(new Vec3d(bx, by, bz), new Vec3d(bx + 1, by + 1, bz + 1), material));
+            }
+            return;
+        }
+        for (AABB box : shape.move(bx, by, bz).toAabbs()) {
+            if (box.intersects(region)) { boxes.add(new WorldBox(new Vec3d(box.minX, box.minY, box.minZ), new Vec3d(box.maxX, box.maxY, box.maxZ), material)); }
+        }
+    }
+
+    private static void addEntitiesAndBorder(Entity self, Level level, AABB region, List<WorldBox> boxes) {
+        for (VoxelShape shape : level.getEntityCollisions(self, region)) { for (AABB box : shape.toAabbs()) { boxes.add(box(box)); } }
+        WorldBorder border = level.getWorldBorder();
         double x0 = region.minX - 1, y0 = region.minY - 1, z0 = region.minZ - 1, x1 = region.maxX + 1, y1 = region.maxY + 1, z1 = region.maxZ + 1;
         // Finite boxes stand in for the outside of the world border near this region.
         if (x0 < border.getMinX()) { boxes.add(new WorldBox(new Vec3d(x0, y0, z0), new Vec3d(border.getMinX(), y1, z1))); }
         if (x1 > border.getMaxX()) { boxes.add(new WorldBox(new Vec3d(border.getMaxX(), y0, z0), new Vec3d(x1, y1, z1))); }
         if (z0 < border.getMinZ()) { boxes.add(new WorldBox(new Vec3d(x0, y0, z0), new Vec3d(x1, y1, border.getMinZ()))); }
         if (z1 > border.getMaxZ()) { boxes.add(new WorldBox(new Vec3d(x0, y0, border.getMaxZ()), new Vec3d(x1, y1, z1))); }
-        return boxes;
     }
 
     /**

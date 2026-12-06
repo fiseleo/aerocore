@@ -14,7 +14,7 @@
     同步與存檔，以及海浪與尾浪的計算與渲染（使用者：「浪的渲染要在 AeroCore」）。hdfv 缺什麼物理或計算，就在 AeroCore 補成通用 API。
     架構見 [docs/VEHICLE_PARTS.md](docs/VEHICLE_PARTS.md)。
 - 先維持可驗證的物理核心，再逐步接入載具玩法。不要把近似模型描述成工程級 CFD。
-- 截至 2026-11-21，版本為 **0.43.0**（0.41.0 是 2026-10-21 第一次對外發布的版本）：具備六自由度剛體、四角浮力、可調配重、受力／環境流速粒子顯示、溫壓流體性質與基礎熱交換；
+- 截至 2026-12-06，版本為 **0.44.0**（M1～M6 完成：重機效能與關節插值、電動／油電／氫燃料電池、農林機械、潛艇與海事、進階航電與自動駕駛、鐵路與軌道車輛；0.41.0 是 2026-10-21 第一次對外發布的版本）：具備六自由度剛體、四角浮力、可調配重、受力／環境流速粒子顯示、溫壓流體性質與基礎熱交換；
   0.6 加入球形元件接觸反力（摩擦／反彈）、指定的線性 Airy 波浪、BEMT 螺旋槳推力（平台艉部示範槳）與阻力摩擦生熱；
   0.7 加入接觸摩擦生熱、波壓深度衰減（垂直 Froude–Krylov）、水平 Froude–Krylov 力與附加質量，測試球改用六自由度剛體與 `ContactSolver`；
   0.8 加入浮筒垂直方向的波浪輻射阻尼（Hulme 半球資料、Cummins 記憶力）與浮筒間點吸收體干擾；
@@ -145,6 +145,14 @@
   履帶與鋼輪（`TrackPart`、`DrumPart`、`RigidRoller`）、工具與地形（`Part.Tool`、`api.ground.Terrain`、`ToolCutter`；切過的體積交給載具 Mod 改方塊）、
   繩索與吊掛（`Coupling.Kind.ROPE`、`Reeving`、`HangPart`）、土方／施工／起重的計算（`api.earthmoving`、`api.lifting`）、液壓與履帶的聲音；
   見 [docs/MACHINERY.md](docs/MACHINERY.md)、[docs/EARTHMOVING.md](docs/EARTHMOVING.md)。沒有關節、工具、液壓與繩索的載具逐位元不變，0.42 的存檔照讀。
+  0.44（2026-12-05～06，M1～M6，對應 hdfv 0.27）加：
+  M1 多載具效能優化（`ContactSolver.BoxIndex` LRU 64 + 原始型別雜湊表、`WorldObstacles` 逐球收集、`WorldGround` 標量 DDA、`WorldTerrain`/`ToolCutter` 零裝箱、`VehiclePose` 快取子樹、`PartVehicle` 客戶端關節插值）；
+  M2 電動／油電／氫燃料電池（`api.power.TractionBattery`、`FuelCell`、`BatteryPart`、`TractionMotorPart`、`InverterPart`、`FuelCellPart`，共用具名直流 `electricBuses`）；
+  M3 農林（`api.earthmoving.Tillage` ASABE D497.7、`Forestry` Kivimaa/Koch 含低轉速平滑進給、`Coupling.Kind.THREE_POINT` + `exchangePto`、`PtoShaftPart`、`AgriToolPart`）；
+  M4 潛艇與海事（`api.damage.PressureHull` Windenburg–Trilling + Merchant–Rankine + Torricelli、`api.acoustics.Sonar` Thorp 1967 + `PingVoice`、`BallastTankPart` 波以耳定律吹除、`HullPart` 潛航深度／水壓診斷）；
+  M5 進階航電（`api.avionics.RadioNav` ICAO ILS/VOR/DME、`FlightPlan`、`Autopilot` L1/PID/四軸懸停、`Alerts` GPWS/失速、`AvionicsPart`）；
+  M6 鐵路（`api.rail.TrackCurve` 四軌距、`WheelRail` Polach–Kalker/Klingel/Nadal、`TrainResistance` Davis/AREMA、`AirBrake` Westinghouse 5.0→3.5→0 bar、`RailNoise`、`BogiePart` `2×axles` 雙軌獨立懸吊射線＋低速橫向輪緣力限幅、`Coupling.Kind.RAIL_COUPLER`）。
+  已驗證 `:physics:test` 841/841、`:cfd:test` 5/5、`:neoforge:runGameTestServer` 67/67、`:neoforge:verifyReleaseJar` 通過並發佈至 `build/repo`，並完成 hdfv `AeroCore 027 QA` 實機檢核。
 - 獨立二維 CFD 實驗與離線流場圖仍保留。遊戲內粒子顯示目前是環境取樣；尾浪是線性自由面的非定常解（勢流），不是黏性流場求解。
 - AeroCore 不出可駕駛的載具與零件設計（`PartVehicle` 是給載具 Mod 用的通用實體；0.20 起載具 GameTest 在 hdfv）；尚無簧下質量與輪胎溫度、三維 CFD、碎浪動力、
   波浪反射、遠方風暴的湧浪、大氣層結（背風波）、氣象動力學、相變或完整熱流耦合；海岸是幾何光學（無反射、島後只有一個到達波）。
@@ -766,6 +774,8 @@ IDE 優先用 `open-ide.cmd` 開：專案的 Gradle JVM 設為 `#JAVA_HOME`，�
 | 0.39.0 | 2026-10-20，原開發機 | 686＋5（新增 `AmbientOcclusionTest.aWalledFloorDarkAtItsCornersIsSplitAtItsOpenMiddle`、`LensPatchesTest` 2） | 57 | 美化著色（`Beautify`、材質的 `beautify`、暖色方塊光、地面色、`Refine.CENTRE`、燈罩光暈、接觸陰影、`ShotDiff`）；`PartGpu` 每種 render type 只套一次著色器、`GPU_MIN_QUADS` 96 → 32。hdfv 0.22 的 AutoShot：關掉時與 0.38 相同（只差會動的東西）；hdfv 的排列場景 5.75 → 4.47 ms、95 → 113 FPS（車輪成為件之後；沒有這次的 `PartGpu` 是 11 ms、58 FPS） |
 | 0.41.0 | 2026-10-21，原開發機 | 694＋5（新增 `LangParityTest`：en_us、zh_tw、zh_cn 的鍵與順序一樣，zh_cn 沒有繁體專用字） | 57（搬到 `neoforge/src/gametest`，開發 run 同時載入 `aerocore_devtools`） | 第一次對外發布。`verifyReleaseJar` 確認發布的 JAR 沒有開發用類別、GameTest 結構與 devtools，有 `COPYING`、`COPYING.LESSER`、Logo 與 mods.toml。正式版 NeoForge 21.1.252 的乾淨環境（`scripts/release-test/release_test.py`，和 hdfv 0.24 一起）：專用伺服器只有兩個 mod、加 JEI、加 JEI 與 Create 都起得來，記錄裡沒有可疑的行（Create 那組只有 Create 自己的一行 mixin 警告）；客戶端有 JEI、沒有 JEI 都正常結束，0.23 的 QA 世界打得開；客戶端連本機正式版伺服器的多人也正常。hdfv 0.22 的比較場景：機器 115～116、停車 113～114、塔台 119 FPS（0.22：114、111、119）；整合伺服器 tick 平均 54～57 ms，同場景 0.22 是 58～70 ms。物理程式只改了幾個成員的可見性（給 devtools 用） |
 | 0.42.0 | 2026-11-12，原開發機 | 742＋5（新增 48：`ConditionTest` 6（零件磨到失效、遊戲在兩步之間與一步之內設值、依名稱存讀進改過的藍圖、`placed`／`restyled`／`refitted`／`separate`／`keepHardware` 都帶過去、貨隨車落下與加速、項目名稱不能重複）、`DamageTest` 10（撞擊能量、分配的手算、NCAP 的量級、來令片與胎面的壽命量級、ISO 281、Larson-Miller、Miner、ISO 9223 與海水的速率、風險曲線的兩個錨點、進水）、`SlopedCellTest` 4、`WheelWearTest` 10、`DrivelineWearTest` 10、`StructureDamageTest` 8（後三個由子代理寫，每個零件比對有無 `Wearing` 的 `toJson` 逐位元相同）；`VehicleTest` 1e-9 不變） | 58（新增 `wearCargoAndHurtBelongToTheVehicle`：狀況與貨在實體上設定、存讀；`hurt()` 沒有監聽者時回 false、有監聽者 `take()` 時回 true） | `build publish` 給 hdfv 0.25；未啟動客戶端。未驗證：`SlopedGround` 在遊戲中（AeroCore 自己沒有斜面方塊，由 hdfv 的坡道 GameTest 確認）、DISPLAY 的 `u`／`h` 在客戶端讀到的值、多人同步 |
+| 0.44.0（M1–M6） | 2026-12-06，原開發機 | 841＋5（M1–M6 新增 24，涵蓋多載具效能、直流匯流排與電池／燃料電池、農林耕作／林業、耐壓殼／Thorp 聲納、ICAO ILS/VOR／L1 自動駕駛、鐵路四軌距／輪軌／空氣軔機） | 67（新增 7，含 `MachineryGameTests` 獨立批次與 M2–M6 整合） | `build publish` 給 hdfv 0.27.0；hdfv 實機 AutoShot（`verify-0.27-m2-m6.txt`，`AeroCore 027 QA`，三輪）檢出 `BogiePart` 單一中心線射線缺側傾剛度且低速輪緣歸中力過猛致列車側翻，改為 `2×axles` 左右雙軌獨立彈簧阻尼射線並限幅低速橫向力（`±0.25·N`）後四列標準軌測試列車全數直立穩停（118 fps、平均 tick 16.5 ms、P50 16.0 / P95 20.6 / P99 25.2 ms、0 筆 > 50 ms） |
+| 0.44.0（M1） | 2026-12-05，原開發機 | 821＋5（新增 `MachineryPerfTest` 4：20 台同場 `BoxIndex` LRU 與暴力比對、靜止刀口跳過地形查詢、`VehiclePose.partSubtree`／`matches` 含貨艙與否一致、16 台履帶／關節重機 200 子步 192.9 ms ＝ 9.65 ms/tick） | 62（新增 `MachineryGameTests` 2，獨立批次 `aerocore_machinery_perf`：逐球障礙收集與整塊 AABB 接觸一致、`WorldGround` 滿方塊快速求交一致） | `build publish` 給 hdfv 0.27.0（M1）；由 hdfv `AutoShot`（`verify-0.27-m1.txt`，`AeroCore 027 QA`）實測 16 台重機＋塔吊同場穩態伺服器 tick 平均 43.9 ms（P50 42.8 / P95 58.7 / P99 76.4 ms，消除 0.26 的 36 秒卡頓） |
 | 0.43.0 | 2026-11-21，原開發機 | 817＋5（新增 75：`JointTest` 5（無關節逐位元、零重力下動臂來回擺合質心不動與角動量守恆、底盤反轉、伸臂到翻倒線的翻倒負載對手算、JSON 往返）、`HydraulicDriveTest` 5、`TrackTest` 6、`ToolTest` 4、`RopeTest` 4、`HydraulicTest` 11、`EarthmovingTest` 10、`ConstructionTest` 7、`LiftingTest` 14、`MachineryNoiseTest` 9；`VehicleTest` 1e-9 不變） | 60（新增 `MachineryGameTests` 2：關節的伺服器狀態與存讀、繩索吊球的張力） | `build publish` 給 hdfv 0.26；未啟動客戶端。未驗證：DISPLAY 的 `j` 在客戶端的內插、會動的座位與甲板上的玩家、`Stepped` 與 `WorldTerrain` 在世界中（由 hdfv 的 GameTest 確認）、多人同步、效能 |
 | 0.32.0 | 2026-10-17，原開發機 | 544＋5 | 52 | 新 JUnit `PlaceTest`（搬到別處：油箱、內部狀態、顯示值、軸轉速逐位元保留，車身在新位置靜止，波浪記憶重來；複本不影響原本）；遊戲中由 hdfv 0.14 確認：組裝室推出的車保留油（GameTest）；`AutoShot` 的 `server`（本機專用伺服器與兩個客戶端）、`key <按鍵名稱> tap`（hdfv 的換檔、手煞車、四驅鍵）、連線中斷時關掉遊戲、暫停選單自動關掉；未確認：連不上伺服器時自己關掉（只寫了程式） |
 | 0.31.0 | 2026-10-17，原開發機 | 542＋5 | 52 | 新 JUnit `RestyleTest`（換外觀後與原本逐位元相同 300 步、複本不影響原本、質量或零件不同時拒絕）；遊戲中由 hdfv 0.13 確認：上傳的圖當貼紙材質（暫代透明、到了換圖、不重新烘焙）、烤漆房完成時 `replaceBlueprint` 讓轎車在原地變色並保留狀態（GameTest：質量不變、位置不動） |

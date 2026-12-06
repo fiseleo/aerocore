@@ -57,7 +57,7 @@ JDK 21。Windows 用 `.\dev.ps1 build`（会自己找 JDK 21 并运行 Gradle）
 ```
 ./gradlew build                 # 遊戲 JAR 在 neoforge 的 build/libs
 ./gradlew publish               # AeroCore 的 Maven 資料夾 build/repo，hdfv 從這裡建置
-./gradlew :physics:test         # 物理測試（約 700 個）
+./gradlew :physics:test         # 物理测试（约 820 个）
 ./gradlew :neoforge:runGameTestServer
 ```
 

@@ -215,21 +215,22 @@ AeroCore 不改方塊也不裝貨：遊戲在 `PartVehicle.Stepped` 裡拿走、
   沒有登記時沒有可挖的地，工具什麼都找不到。未載入區塊的方塊當作沒有（不載入區塊）；查過的格子留到 `clear()`，`PartVehicle` 每個 tick 清一次（同 `WorldGround`），只有帶工具的載具才建。
 - `PartVehicle.Stepped`（NeoForge 事件，伺服器）：有關節或工具的載具走完一個 tick 的物理後發出。用工具改世界（`takeCuts` 挖掉方塊、吊鉤上的東西、車斗倒出來）在這裡做，
   可以改方塊、設貨艙；下一個 tick 看得到。
-- DISPLAY 的 `"j"`：關節值，四捨五入到 1e-4（0.1 mrad 或 0.1 mm），只有有關節的載具寫，停著的機器不送新的。客戶端留最後兩次，`pose(partialTick)` 在兩次之間線性內插，
-  `PartVehicleRenderer` 照這個姿態畫零件（`partPoint`、`partDirection` 也是）。
-- `PartVehicle.pose()`：伺服器是狀態的姿態，客戶端是最後收到的值。重心、甲板（站人）、座位與乘客、包絡盒都用姿態；和世界方塊碰撞的球在每個 tick 開始時依當時的姿態取一次。
+- DISPLAY 的 `"j"`：關節值，四捨五入到 1e-4（0.1 mrad 或 0.1 mm），只有有關節的載具寫，停著的機器不送新的。0.44 起客戶端保留 `syncedJoints` 並在每個客戶端 tick 推進 `previousClientJoints → clientJoints`（`advanceClientJoints`），停下來的關節不再每幀重算上次跳動的內插；`pose(partialTick)` 按 `partialTick` 快取，另提供零配置的 `PartVehicle.jointValue(int, float)` 給油壓缸等局部動畫。
+- `PartVehicle.pose()`：伺服器是狀態的姿態，客戶端是最後收到的值。重心、甲板（站人）、座位與乘客、包絡盒都用姿態；0.44 起慢速路徑改用 `WorldObstacles.collectForSpheres` 依各碰撞球的可達半徑（含關節角速率）與高度圖裁切收集方塊（保留 1 格鄰居抑制內邊），避免掃描大型吊臂空心包絡盒。
+- 0.44 效能快取：`ContactSolver.BoxIndex` LRU 由 8 擴大到 64 並改為原生開放定址表；`WorldGround` 改用純量 Amanatides–Woo DDA 與滿方塊零配置 slab 求交（非滿方塊／斜面／近零命中回退 `VoxelShape.clip`）；`WorldTerrain` 改用 FastUtil `Long2ObjectOpenHashMap` 並提早略過空氣；`ToolCutter.edge` 先檢查 `speed > 0` 再查地形、`face` 改原生表；`VehiclePose.partSubtree(int)` 惰性快取無油／貨子樹質量供 `JointDrive.subtree` 重用。
 
 ## 驗證
 
 | 測試 | 內容 |
 | --- | --- |
+| `MachineryPerfTest`（4，0.44） | 20 台同場 `BoxIndex` 與暴力比對一致；靜止刀口不觸發地形查詢；`VehiclePose.partSubtree`／`matches` 含貨艙與否一致；16 台履帶／關節重機 200 子步（20 tick）約 192.9 ms（9.65 ms/tick） |
 | `JointTest`（5） | 沒關節的載具用編譯時的同一批物件、不寫 `"joints"`；2 t 基座上 500 kg、3 m 的臂在真空中甩出再收回：M v + P 在 1e-9 內為零、角動量在 1e-6 內，基座先往反方向轉、收回後轉回 1e-4 rad 內，重心偏不到 1 mm；只有 0.3 倍臂重力矩的驅動讓臂掉到 −1.2 rad 的限位，2 倍的照 0.3 rad/s 舉 2 秒（±0.02 rad）；6 t 基座、6 m 臂端 4 t 慢慢放下，後腳離地時的角度對手算的 cos q = 3.5/6 在 0.04 rad 內；存讀逐位元、0.42 的存檔從 `initial` 開始、搬車保留關節 |
 | `HydraulicDriveTest`（5） | 置中撐住（1e-3 rad）；速率 = 閥流量 ÷ 缸頭面積 ÷ 槓桿（3 %），迴路壓力 = 臂重力矩 ÷ 槓桿 ÷ 缸頭面積（15 %）；12 t 的臂超過釋壓：讓開超過 0.05 rad、壓力在釋壓的 85～100 %；兩支缸要 6 L/s、泵約 3.3 L/s：比例 0.45～0.65、兩支速率相差 2 % 內、需求正好 6 L/s；補償泵頂著釋壓時扭矩小於 D p / 2π，舉升時軸扭矩 = `Pump.torqueNm`（5 % + 1 N·m）；絞車置中不動，全開 2 秒放出 5～6 m（吊鉤 3 m/s），收繩停在最短 2 m |
 | `TrackTest`（6） | 25 t 履帶機：滾輪承受的總重 1 % 內、靜止小於 1 mm/s；剪切狀態在 1、2、5 % 滑移對 Wong 的 1 − K/(iL)(1 − e^(−iL/K)) 35 % 內，大滑移到容量的 99 % 以上；15° 柏油停住（4 秒後小於 0.01 m/s）、冰上滑走（大於 0.5 m/s）；乾砂上 8 秒內起步超過 1 m/s、牽引不超過 A c + W tan φ（0.1 %）、有下陷；原地轉向：0.6 倍 μ_t (W/7) Σ\|x\|（七個滾輪是 0.286 μ W L，Wong 的連續分布 0.25）撐住（小於 0.02 rad/s），1.6 倍轉起來（大於 0.1 rad/s）；串列壓路機 2 m/s 滑行 2 秒，速度對 2 − 0.02 g × 2 在 0.15 m/s 內，振動力 = m e (2πf)² |
 | `ToolTest`（4） | 20 t 拖板上 3 m 鏟刀、0.3 m 壤土、1 m/s：一步的減速力 = 12 片 0.25 m 的 `Digging.edge`（3 %），切下 3 × 0.3 × v × dt（3 %），只拿得到一次；貨艙滿時不收、空的收進 `blade.bowl`；不能挖的基岩在 4 步內讓刀口小於 0.05 m/s、只吸收能量、不切；0.5 m/s 滑行 50 ms：壤土裡刀口仍大於 0.4 m/s、40 MPa 的軟岩讓它停下（小於 0.05 m/s）；一格高的土堆只從那一格切、量 3 × 0.5 × dt（5 %） |
 | `RopeTest`（4） | 5 m 繩、0.15 rad 起擺：週期對複擺 2π √((I + m L²)/(m g L)) × (1 + θ²/16) 在 1 % 內，吊在繩長 1 cm 內（m g L / EA 是 0.5 mm）；鬆的繩不拉（自由落下）；絞車以 0.5 m/s 收 2 秒：收進 1 m（2 cm）、以收的速度上升（0.05）；JSON 往返，球頭不寫繩的值 |
 | `MachineryNoiseTest`（9） | 同種子同樣本；9 柱塞 2000 rpm 最強線在 300 Hz、11 齒 1800 rpm 在 330 Hz；第二諧波 −6 dB（±1）、第四 −12 dB（±1.5）；壓力加倍 +6 dB、排量加倍 +3 dB、轉速加倍 +6 dB；71 cm³ 1500 rpm 280 bar 85 dB（±0.5）；全部流量過 35 MPa 釋壓 4 L/s 93.5 dB（±1），2 kHz 以上多 10 dB 以上；撞底的能量 ½ m v²；M113 的鏈節頻率；線比線間高 10 dB 以上；橡膠低 10 dB；原地轉向的尖叫高 10 dB 以上；停著無聲；離譜的輸入不出 NaN |
-| GameTest `MachineryGameTests`（2） | 迴轉臂（油壓迴轉馬達）1 秒轉超過 0.05 rad，伺服器姿態裡它的碰撞球跟著走，放開後迴轉煞車 1 秒內停在 0.05 rad 內，關節從實體存檔讀回（1e-9）；50 kg 的球用 3 m 繩掛在重的錨上：吊在 3 m 的 5 cm 內、拉力大於 0 且小於 3 m g |
+| GameTest `MachineryGameTests`（4） | 迴轉臂（油壓迴轉馬達）1 秒轉超過 0.05 rad，伺服器姿態裡它的碰撞球跟著走，放開後迴轉煞車 1 秒內停在 0.05 rad 內，關節從實體存檔讀回（1e-9）；50 kg 的球用 3 m 繩掛在重的錨上：吊在 3 m 的 5 cm 內、拉力大於 0 且小於 3 m g；0.44 新增 2（批次 `aerocore_machinery_perf`）：`perSphereObstaclesMatchMonolithicContacts` 與 `worldGroundFastCubeMatchesExpectedHits` |
 
 計算套件（`api.earthmoving`、`api.lifting`、`api.hydraulic`）的測試見 [EARTHMOVING.md](EARTHMOVING.md)。
 

@@ -40,6 +40,8 @@ public final class VehicleState {
     final double[] used;
     /** Cargo in each hold (Vehicle.holds), kg (0.42). */
     final double[] holdKg;
+    /** 0.44: stored electrical energy in each battery store (Vehicle.batteries), J. */
+    final double[] batteryJ;
     /** 0.43: each joint's value (Vehicle.joints; rad or m) and rate, and the pose they make (built when asked, kept while they stand). */
     final double[] jointValues, jointRates;
     /**
@@ -60,6 +62,12 @@ public final class VehicleState {
      * the flow asked (m^3/s). Not saved: a circuit is back within a step.
      */
     final Map<String, double[]> circuits = new java.util.LinkedHashMap<>();
+    /**
+     * 0.44: each named DC electric bus's last step (VehicleDynamics):
+     * {voltageV, demandShare, genLoad, regenShare, batteryDispatch, sinkLoad, supplyCapW, demandW, batteryNetW, totalSoc}.
+     * Not saved: re-solved every substep.
+     */
+    final Map<String, double[]> electricBuses = new java.util.LinkedHashMap<>();
     /**
      * 0.43: what the tools cut since the game last took it (PartStep.cut): by part, tool, cell, volume (m^3 of bank
      * material) and the hold it went into. Not saved: the game takes it every tick (takeCuts).
@@ -102,6 +110,10 @@ public final class VehicleState {
         java.util.Arrays.fill(supply, 1);
         used = new double[vehicle.conditions()];
         holdKg = new double[vehicle.holds().size()];
+        batteryJ = new double[vehicle.batteries().size()];
+        for (int k = 0; k < batteryJ.length; k++) {
+            batteryJ[k] = vehicle.batteries().get(k).store().initialJ();
+        }
         for (Vehicle.Installed i : vehicle.installed()) {
             double[] start = i.part().initialInternals();
             if (start.length != i.part().internalStates()) { throw new IllegalStateException("Part " + i.id() + " gives the wrong number of initial internals"); }
@@ -152,6 +164,60 @@ public final class VehicleState {
     public double[] hydraulicFlows(String circuit) { double[] c = circuits.get(circuit); return c == null ? new double[2] : new double[]{c[2], c[3]}; }
     /** 0.43: the names of the hydraulic circuits seen in the last step. */
     public java.util.Set<String> hydraulicCircuits() { return java.util.Set.copyOf(circuits.keySet()); }
+
+    // ----- electric buses & onboard batteries (0.44, shared by M2 EV/HEV/FCEV, M4 submarines, M6 rail) -----
+
+    /** 0.44: solved bus voltage (V) from the last step (0 when unseen). */
+    public double electricVoltage(String bus) { double[] e = electricBuses.get(bus); return e == null ? 0 : e[0]; }
+    /** 0.44: share (0..1) of asked load demand satisfied on the bus in the last step (0 when unseen, preventing phantom torque on step 0). */
+    public double electricDemandShare(String bus) { double[] e = electricBuses.get(bus); return e == null ? 0 : e[1]; }
+    /** 0.44: share (0..1) of dispatchable supply (generator/fuel cell) used in the last step (0 when unseen). */
+    public double electricGenLoad(String bus) { double[] e = electricBuses.get(bus); return e == null ? 0 : e[2]; }
+    /** 0.44: share (0..1) of offered regenerative braking power accepted in the last step (0 when unseen). */
+    public double electricRegenShare(String bus) { double[] e = electricBuses.get(bus); return e == null ? 0 : e[3]; }
+    /** 0.44: battery dispatch (-1 full charge .. +1 full discharge) on the bus in the last step. */
+    public double electricBatteryDispatch(String bus) { double[] e = electricBuses.get(bus); return e == null ? 0 : e[4]; }
+    /** 0.44: share (0..1) of rheostatic brake resistor / dump sink used in the last step. */
+    public double electricSinkLoad(String bus) { double[] e = electricBuses.get(bus); return e == null ? 0 : e[5]; }
+    /** 0.44: {supplyCapW, demandW, batteryNetW (+ discharge, - charge)} on the bus in the last step. */
+    public double[] electricPowers(String bus) { double[] e = electricBuses.get(bus); return e == null ? new double[3] : new double[]{e[6], e[7], e[8]}; }
+    /** 0.44: weighted average state of charge (0..1) of batteries on the bus, or -1 if none. */
+    public double electricSoc(String bus) { double[] e = electricBuses.get(bus); return e == null ? -1 : e[9]; }
+    /** 0.44: names of all DC electric buses active in the last step. */
+    public java.util.Set<String> electricBuses() { return java.util.Set.copyOf(electricBuses.keySet()); }
+
+    /** 0.44: number of onboard electrical energy stores (Vehicle.batteries). */
+    public int batteryCount() { return batteryJ.length; }
+    /** 0.44: stored energy in battery store {@code index}, J. */
+    public double batteryJ(int index) { return batteryJ[index]; }
+    /** 0.44: nominal capacity of battery store {@code index}, J. */
+    public double batteryCapacityJ(int index) { return vehicle.batteries().get(index).store().capacityJ(); }
+    /** 0.44: nominal state of charge (0..1) of battery store {@code index}. */
+    public double batterySoc(int index) { double c = batteryCapacityJ(index); return c > 0 ? Math.clamp(batteryJ[index] / c, 0, 1) : 0; }
+    /** 0.44: sets stored energy in battery store {@code index}, clamped to [0, capacityJ]; returns actual energy stored. */
+    public double setBatteryJ(int index, double joules) {
+        if (!Double.isFinite(joules)) { throw new IllegalArgumentException("Battery energy must be finite"); }
+        return batteryJ[index] = Math.clamp(joules, 0.0, batteryCapacityJ(index));
+    }
+    /** 0.44: total stored energy across all onboard battery stores, J. */
+    public double totalBatteryJ() { double s = 0; for (double j : batteryJ) { s += j; } return s; }
+    /** 0.44: total nominal capacity across all onboard battery stores, J. */
+    public double totalBatteryCapacityJ() { double s = 0; for (Vehicle.Battery b : vehicle.batteries()) { s += b.store().capacityJ(); } return s; }
+    /** 0.44: adds (or draws, if negative) {@code deltaJ} across all batteries sequentially; returns net J actually transferred. */
+    public double chargeBatteries(double deltaJ) {
+        if (!Double.isFinite(deltaJ) || batteryJ.length == 0) { return 0; }
+        double left = deltaJ, moved = 0;
+        for (int k = 0; k < batteryJ.length && Math.abs(left) > 1e-9; k++) {
+            double before = batteryJ[k];
+            double cap = batteryCapacityJ(k);
+            double next = Math.clamp(before + left, 0.0, cap);
+            double d = next - before;
+            batteryJ[k] = next;
+            moved += d;
+            left -= d;
+        }
+        return moved;
+    }
 
     /**
      * Sets joints from outside a step (a client's copy of the server's, a command, a teleport), within their ranges,
@@ -349,6 +415,14 @@ public final class VehicleState {
                 if (was != null) { out.holdKg[k] = holdKg[was]; }
             }
         }
+        if (batteryJ.length > 0 && out.batteryJ.length > 0) {
+            java.util.Map<String, Integer> old = new java.util.HashMap<>();
+            for (int k = 0; k < vehicle.batteries().size(); k++) { old.put(vehicle.batteries().get(k).id(), k); }
+            for (int k = 0; k < next.batteries().size(); k++) {
+                Integer was = old.get(next.batteries().get(k).id());
+                if (was != null) { out.batteryJ[k] = Math.clamp(batteryJ[was], 0.0, next.batteries().get(k).store().capacityJ()); }
+            }
+        }
     }
 
     /** The parts that have asked to be cast off since the last call (PartStep.jettison, 0.28), by id; clears them. */
@@ -534,6 +608,7 @@ public final class VehicleState {
         out.jettisons.addAll(jettisons);
         System.arraycopy(used, 0, out.used, 0, used.length);
         System.arraycopy(holdKg, 0, out.holdKg, 0, holdKg.length);
+        System.arraycopy(batteryJ, 0, out.batteryJ, 0, batteryJ.length);
         out.carryJoints(this);
         out.diagnostics = diagnostics;   // until the next step replaces them
         return out;
@@ -577,6 +652,12 @@ public final class VehicleState {
             Map<String, Object> joints = new java.util.LinkedHashMap<>();
             for (Vehicle.Joint j : vehicle.joints()) { joints.put(j.id(), List.of(jointValues[j.index()], jointRates[j.index()])); }
             out.put("joints", joints);
+        }
+        // 0.44: onboard battery stored energy (J) by store id; omitted when vehicle has none
+        if (batteryJ.length > 0) {
+            Map<String, Object> bats = new java.util.LinkedHashMap<>();
+            for (int k = 0; k < batteryJ.length; k++) { bats.put(vehicle.batteries().get(k).id(), batteryJ[k]); }
+            out.put("batteries", bats);
         }
         return out;
     }
@@ -648,6 +729,15 @@ public final class VehicleState {
             JointDrive.Relative rel = JointDrive.relative(vehicle, state.pose(), state, state.jointRates);
             state.relativeLinear = orientation.rotate(rel.linear());
             state.relativeAngular = rel.angular();
+        }
+        // 0.44: battery energy (J) by store id; absent in pre-0.44 saves -> keeps design initialJ
+        if (state.batteryJ.length > 0 && f.raw("batteries") instanceof Map<?, ?> bats) {
+            for (int k = 0; k < state.batteryJ.length; k++) {
+                Vehicle.Battery b = vehicle.batteries().get(k);
+                if (bats.get(b.id()) instanceof Number n && Double.isFinite(n.doubleValue())) {
+                    state.batteryJ[k] = Math.clamp(n.doubleValue(), 0.0, b.store().capacityJ());
+                }
+            }
         }
         return state;
     }

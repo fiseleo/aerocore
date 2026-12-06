@@ -108,5 +108,13 @@ public final class HullPart implements Part {
         step.diagnostic("surgeMps", loads.surge());
         step.diagnostic("resistanceN", loads.resistance());
         step.diagnostic("dragPowerW", loads.dragPower());
+        if (type == HullModel.Type.SUBMERGED) {
+            Vec3d originW = step.point(Vec3d.ZERO);
+            HullDynamics.Water w = step.environment().point(originW);
+            double depthM = w.hasWater() ? Math.max(0.0, w.surfaceY() - originW.y()) : 0.0;
+            double rho = w.hasWater() ? w.water().densityKgPerM3() : FluidState.FRESH_WATER_20C.densityKgPerM3();
+            step.diagnostic("depthM", depthM);
+            step.diagnostic("hydrostaticPressurePa", dev.mcmod.aerocore.api.damage.PressureHull.gaugePressurePa(depthM, rho));
+        }
     }
 }

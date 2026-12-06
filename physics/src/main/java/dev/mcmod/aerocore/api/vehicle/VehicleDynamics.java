@@ -90,6 +90,13 @@ public final class VehicleDynamics {
         /** 0.43: what the parts told the hydraulic circuits this step, by name: {supply m^3/s, demand m^3/s, highest demand pressure Pa, lowest relief Pa}. */
         final Map<String, double[]> hydraulic = new LinkedHashMap<>();
         final Map<String, double[]> lastCircuits;
+        /**
+         * 0.44: what the parts told each named DC electric bus this step:
+         * {fixedSupplyW, dispatchSupplyW, regenW, demandW, batDisW, batChgW, chargeAskW, sinkW, voltSum, voltWeight, energyJ, capJ}.
+         */
+        final Map<String, double[]> electric = new LinkedHashMap<>();
+        final Map<String, double[]> lastElectric;
+        final double[] batteryJ;
         /** 0.43: what the tools cut this step. */
         final List<VehicleState.Cut> cuts = new ArrayList<>();
 
@@ -110,6 +117,8 @@ public final class VehicleDynamics {
             supply = st.supply.clone();
             pose = st.pose();
             lastCircuits = st.circuits;
+            lastElectric = st.electricBuses;
+            batteryJ = st.batteryJ.length == 0 ? st.batteryJ : st.batteryJ.clone();
             rates0 = st.jointRates.clone(); effort0 = st.jointEffort.clone(); load0 = st.jointLoad.clone();
             commands = new JointDrive.Command[st.jointRates.length];
             if (v.joints().isEmpty()) { partLoads = null; damperOwner = null; }
@@ -154,6 +163,7 @@ public final class VehicleDynamics {
         void thrust(String id, double water, double air, double diameter) { thrusts.put(id, new double[]{water, air, diameter}); }
         void diagnostic(String id, String key, double value) { diagnostics.computeIfAbsent(id, k -> new LinkedHashMap<>()).put(key, value); }
         double[] circuit(String name) { return hydraulic.computeIfAbsent(name, k -> new double[]{0, 0, 0, Double.POSITIVE_INFINITY}); }
+        double[] electric(String name) { return electric.computeIfAbsent(name, k -> new double[12]); }
     }
 
     /**
@@ -164,14 +174,23 @@ public final class VehicleDynamics {
                            Map<AppliedForce.Kind, Wrench> loads, Wrench inertia, List<RigidBodyDynamics.PointMass> masses,
                            double[] trainSpeeds, double[] radii, Map<String, Map<String, Double>> diagnostics, double dt, double[] internals,
                            Drive drive, List<Collector.Burn> burns, java.util.Set<String> jettisons, double[] worn, Joints joints,
-                           Map<String, double[]> circuits, List<VehicleState.Cut> cuts) {
+                           Map<String, double[]> circuits, List<VehicleState.Cut> cuts, Map<String, double[]> electricBuses) {
+        /** As in 0.43 (no electric buses). */
+        public Prepared(Vehicle vehicle, VehicleState state, RigidBodyState start, RigidBodyState damped, List<AppliedForce> forces,
+                        Map<AppliedForce.Kind, Wrench> loads, Wrench inertia, List<RigidBodyDynamics.PointMass> masses,
+                        double[] trainSpeeds, double[] radii, Map<String, Map<String, Double>> diagnostics, double dt, double[] internals,
+                        Drive drive, List<Collector.Burn> burns, java.util.Set<String> jettisons, double[] worn, Joints joints,
+                        Map<String, double[]> circuits, List<VehicleState.Cut> cuts) {
+            this(vehicle, state, start, damped, forces, loads, inertia, masses, trainSpeeds, radii, diagnostics, dt, internals, drive, burns, jettisons, worn,
+                    joints, circuits, cuts, Map.of());
+        }
         /** As before 0.43 (a vehicle without joints). */
         public Prepared(Vehicle vehicle, VehicleState state, RigidBodyState start, RigidBodyState damped, List<AppliedForce> forces,
                         Map<AppliedForce.Kind, Wrench> loads, Wrench inertia, List<RigidBodyDynamics.PointMass> masses,
                         double[] trainSpeeds, double[] radii, Map<String, Map<String, Double>> diagnostics, double dt, double[] internals,
                         Drive drive, List<Collector.Burn> burns, java.util.Set<String> jettisons, double[] worn) {
             this(vehicle, state, start, damped, forces, loads, inertia, masses, trainSpeeds, radii, diagnostics, dt, internals, drive, burns, jettisons, worn, null,
-                    Map.of(), List.of());
+                    Map.of(), List.of(), Map.of());
         }
     }
 
@@ -426,7 +445,78 @@ public final class VehicleDynamics {
                 iterations, fallback);
         return new Prepared(v, st, s, damped, List.copyOf(c.display), new EnumMap<>(c.sums), inertia, List.copyOf(c.masses),
                 trainSpeeds, c.radii, c.diagnostics, dt, c.nextInternals, drive, List.copyOf(c.burns), java.util.Set.copyOf(c.jettisons), c.worn, joints,
-                circuits(c), c.cuts.isEmpty() ? List.of() : List.copyOf(c.cuts));
+                circuits(c), c.cuts.isEmpty() ? List.of() : List.copyOf(c.cuts), electricBuses(c));
+    }
+
+    /**
+     * 0.44: solves each named DC electric bus with exact power conservation:
+     * priority: fixed supply &amp; regen -&gt; load demand -&gt; dispatchable supply (genset/fuel cell, also covering
+     * battery chargeAskW) -&gt; battery charge/discharge -&gt; rheostatic brake resistor sink.
+     * Output tuple: {voltageV, demandShare, genLoad, regenShare, batteryDispatch, sinkLoad, supplyCapW, demandW, batteryNetW, totalSoc}.
+     */
+    private static Map<String, double[]> electricBuses(Collector c) {
+        if (c.electric.isEmpty()) { return Map.of(); }
+        Map<String, double[]> out = new LinkedHashMap<>();
+        for (Map.Entry<String, double[]> entry : c.electric.entrySet()) {
+            double[] a = entry.getValue();
+            double fixed = a[0], dispatch = a[1], regen = a[2], demand = a[3];
+            double bDis = a[4], bChg = a[5], chgAsk = Math.min(a[6], bChg), sink = a[7];
+            double voltage = a[9] > 0 ? a[8] / a[9] : 0;
+            double soc = a[11] > 0 ? Math.clamp(a[10] / a[11], 0.0, 1.0) : -1.0;
+
+            double demandShare, genLoad, regenShare, batDispatch, sinkLoad, batNetW;
+            if (regen + fixed >= demand) {
+                demandShare = 1.0;
+                double regenUsed = 0.0;
+                if (regen > 0) {
+                    double absorbable = demand + bChg + sink;
+                    regenShare = Math.min(1.0, absorbable / regen);
+                    regenUsed = regen * regenShare;
+                } else {
+                    regenShare = 0.0;
+                }
+                double remDemand = Math.max(0.0, demand - regenUsed);
+                double regenSurplus = Math.max(0.0, regenUsed - demand);
+                double chgFromRegen = Math.min(regenSurplus, bChg);
+                // Only regenerative surplus ever dumps into a rheostatic brake resistor (never catenary/shore fixed supply).
+                double dump = Math.min(Math.max(0.0, regenSurplus - chgFromRegen), sink);
+                sinkLoad = sink > 0 ? dump / sink : 0.0;
+                double fixedLeft = Math.max(0.0, fixed - remDemand);
+                double chgNeedAfterRegen = Math.max(0.0, chgAsk - chgFromRegen);
+                double chgFromFixed = Math.min(fixedLeft, chgNeedAfterRegen);
+                double chgNeedAfterFixed = Math.max(0.0, chgNeedAfterRegen - chgFromFixed);
+                double genUsed = Math.min(dispatch, chgNeedAfterFixed);
+                genLoad = dispatch > 0 ? genUsed / dispatch : 0.0;
+                double totalChg = chgFromRegen + chgFromFixed + genUsed;
+                batNetW = -totalChg;
+                batDispatch = bChg > 0 ? -totalChg / bChg : 0.0;
+            } else {
+                regenShare = regen > 0 ? 1.0 : 0.0;
+                sinkLoad = 0.0;
+                double deficit = demand - (regen + fixed);
+                double genNeed = deficit + chgAsk;
+                double genUsed = Math.min(dispatch, genNeed);
+                genLoad = dispatch > 0 ? genUsed / dispatch : 0.0;
+                double balance = genUsed - deficit;
+                if (balance >= 0) {
+                    demandShare = 1.0;
+                    double chg = Math.min(balance, bChg);
+                    batNetW = -chg;
+                    batDispatch = bChg > 0 ? -chg / bChg : 0.0;
+                } else {
+                    double needBat = -balance;
+                    double dis = Math.min(needBat, bDis);
+                    batNetW = dis;
+                    batDispatch = bDis > 0 ? dis / bDis : 0.0;
+                    double delivered = regen + fixed + genUsed + dis;
+                    demandShare = demand > 0 ? Math.min(1.0, delivered / demand) : 1.0;
+                }
+            }
+            out.put(entry.getKey(), new double[]{
+                    voltage, demandShare, genLoad, regenShare, batDispatch, sinkLoad, fixed + dispatch, demand, batNetW, soc
+            });
+        }
+        return out;
     }
 
     /**
@@ -579,6 +669,11 @@ public final class VehicleDynamics {
         if (!prepared.circuits().isEmpty() || !st.circuits.isEmpty()) {
             st.circuits.clear();
             st.circuits.putAll(prepared.circuits());
+        }
+        // 0.44: the named DC electric buses for the next step's parts and HUD telemetry
+        if (!prepared.electricBuses().isEmpty() || !st.electricBuses.isEmpty()) {
+            st.electricBuses.clear();
+            st.electricBuses.putAll(prepared.electricBuses());
         }
         return new Result(next, st.forces, prepared.loads(), inertia, contact, prepared.diagnostics(), contactFrictionW);
     }

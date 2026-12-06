@@ -74,6 +74,25 @@ public interface Part {
     default List<Hold> holds() { return List.of(); }
 
     /**
+     * An onboard electrical energy store (0.44, M2): its name, nominal capacity (J), initial stored energy (J) and
+     * named DC bus (e.g. {@code "hv"}). Stored energy is kept by id ("part.store") in {@link VehicleState} so it
+     * survives refits, part reorderings and physics fault resets without changing existing vehicles.
+     */
+    record EnergyStore(String name, double capacityJ, double initialJ, String bus) {
+        public EnergyStore {
+            java.util.Objects.requireNonNull(name, "name");
+            java.util.Objects.requireNonNull(bus, "bus");
+            if (!(capacityJ > 0) || !Double.isFinite(capacityJ) || !(initialJ >= 0) || !Double.isFinite(initialJ)) {
+                throw new IllegalArgumentException("An energy store has positive capacity and nonnegative initial energy");
+            }
+            initialJ = Math.min(initialJ, capacityJ);
+        }
+    }
+
+    /** The part's electrical energy stores (0.44; none by default). */
+    default List<EnergyStore> energyStores() { return List.of(); }
+
+    /**
      * 0.42: the names of the things about this part that wear out or get damaged (an axle's "tyres", "brakes" and
      * "suspension"; a wing's "structure"). For each the vehicle keeps how much of it is used up, 0 (new) to 1 (failed), in
      * VehicleState: the part reads it (PartStep.used) to lose performance and adds its own wear (PartStep.wear,

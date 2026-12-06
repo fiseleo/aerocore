@@ -165,6 +165,85 @@ public final class PartStep {
         if (flowM3PerS > 0) { c[2] = Math.max(c[2], pressurePa); }
     }
 
+    // ----- named DC electric buses (0.44, shared by M2 EV/HEV/FCEV, M4 submarines, M6 rail) -----
+
+    /** Share (0..1) of load demand satisfied on {@code bus} in the last step (0 when unseen, preventing phantom torque on step 0). */
+    public double electricDemandShare(String bus) { double[] e = out.lastElectric.get(bus); return e == null ? 0 : e[1]; }
+    /** Share (0..1) of dispatchable supply (generator/fuel cell) used on {@code bus} in the last step (0 when unseen). */
+    public double electricGenLoad(String bus) { double[] e = out.lastElectric.get(bus); return e == null ? 0 : e[2]; }
+    /** Share (0..1) of regenerative braking power accepted on {@code bus} in the last step (0 when unseen). */
+    public double electricRegenShare(String bus) { double[] e = out.lastElectric.get(bus); return e == null ? 0 : e[3]; }
+    /** Solved DC voltage (V) of {@code bus} in the last step (0 when unseen). */
+    public double electricVoltage(String bus) { double[] e = out.lastElectric.get(bus); return e == null ? 0 : e[0]; }
+    /** Weighted average battery state of charge (0..1) on {@code bus} in the last step (-1 if no battery). */
+    public double electricSoc(String bus) { double[] e = out.lastElectric.get(bus); return e == null ? -1 : e[9]; }
+    /** Total load demand (W) posted on {@code bus} in the last step (0 when unseen). */
+    public double electricDemandW(String bus) { double[] e = out.lastElectric.get(bus); return e == null ? 0 : e[7]; }
+
+    /** Offers electrical supply up to {@code maxPowerW} at {@code nominalVoltageV} ({@code dispatchable}: generator/fuel cell vs fixed catenary/shore). */
+    public void electricSupply(String bus, double maxPowerW, double nominalVoltageV, boolean dispatchable) {
+        if (!(maxPowerW >= 0) || !Double.isFinite(maxPowerW) || !(nominalVoltageV >= 0) || !Double.isFinite(nominalVoltageV)) {
+            throw new IllegalArgumentException("Electric supply and voltage must be finite and not negative");
+        }
+        double[] e = out.electric(bus);
+        if (dispatchable) { e[1] += maxPowerW; } else { e[0] += maxPowerW; }
+        if (maxPowerW > 0 && nominalVoltageV > 0) {
+            e[8] += nominalVoltageV * maxPowerW;
+            e[9] += maxPowerW;
+        }
+    }
+
+    /** Offers regenerative braking power (W) onto {@code bus}. */
+    public void electricRegen(String bus, double powerW) {
+        if (!(powerW >= 0) || !Double.isFinite(powerW)) { throw new IllegalArgumentException("Regen power must be finite and not negative"); }
+        out.electric(bus)[2] += powerW;
+    }
+
+    /** Requests electrical load power (W) from {@code bus}. */
+    public void electricDemand(String bus, double powerW) {
+        if (!(powerW >= 0) || !Double.isFinite(powerW)) { throw new IllegalArgumentException("Demand power must be finite and not negative"); }
+        out.electric(bus)[3] += powerW;
+    }
+
+    /** Registers bidirectional battery capability on {@code bus}, plus optional {@code chargeAskW} requested from dispatchable generators. */
+    public void electricStore(String bus, double maxDischargeW, double maxChargeW, double chargeAskW,
+                              double voltageV, double energyJ, double capacityJ) {
+        if (!(maxDischargeW >= 0) || !(maxChargeW >= 0) || !(chargeAskW >= 0) || !(voltageV >= 0)
+                || !(energyJ >= 0) || !(capacityJ >= 0)
+                || !Double.isFinite(maxDischargeW + maxChargeW + chargeAskW + voltageV + energyJ + capacityJ)) {
+            throw new IllegalArgumentException("Electric store parameters must be finite and not negative");
+        }
+        double[] e = out.electric(bus);
+        e[4] += maxDischargeW;
+        e[5] += maxChargeW;
+        e[6] += Math.min(chargeAskW, maxChargeW);
+        double w = Math.max(maxDischargeW, maxChargeW);
+        if (voltageV > 0) {
+            double vw = w > 0 ? w * 2.0 : 1.0;
+            e[8] += voltageV * vw;
+            e[9] += vw;
+        }
+        e[10] += energyJ;
+        e[11] += capacityJ;
+    }
+
+    /** Offers dump / rheostatic dynamic brake resistor capacity (W) onto {@code bus}. */
+    public void electricSink(String bus, double maxSinkW) {
+        if (!(maxSinkW >= 0) || !Double.isFinite(maxSinkW)) { throw new IllegalArgumentException("Electric sink must be finite and not negative"); }
+        out.electric(bus)[7] += maxSinkW;
+    }
+
+    /** Stored energy (J) in this part's {@code k}-th {@link Part.EnergyStore} at step start (0.44). */
+    public double batteryJ(int k) {
+        if (k < 0 || k >= installed.part().energyStores().size()) { throw new IndexOutOfBoundsException("Energy store " + k); }
+        return out.batteryJ[out.vehicle.firstBattery(index) + k];
+    }
+
+    /** Nominal capacity (J) of this part's {@code k}-th {@link Part.EnergyStore} (0.44). */
+    public double batteryCapacityJ(int k) {
+        return installed.part().energyStores().get(k).capacityJ();
+    }
+
     // ----- this part's joint (0.43; Part.joint) -----
 
     private int joint() {

@@ -86,23 +86,35 @@ public final class ContactSolver {
 
     /**
      * 0.30: a list of obstacles bucketed by 1 m cells: each box in every cell it touches (one spanning more than
-     * MOST_CELLS kept apart and always looked at). Built once per list (the lists bodies pass are immutable: a few
-     * recent ones are kept per thread by identity); a short list is simply scanned. Queries give list indices in
-     * ascending order, so callers meet the boxes in the order a scan would.
+     * MOST_CELLS kept apart and always looked at). Built once per list (the lists bodies pass are immutable: recent ones
+     * are kept per thread by identity); a short list is simply scanned. Queries give list indices in ascending order, so
+     * callers meet the boxes in the order a scan would.
+     * 0.44: enlarged per-thread LRU (RECENT = 64, hit moves to front) so 16+ simultaneous vehicles do not thrash the
+     * cache every substep, and replaced HashMap/ArrayList boxing with primitive open-addressing tables.
      */
     static final class BoxIndex {
-        private static final int SMALL = 24, MOST_CELLS = 64, MOST_QUERY_CELLS = 4096, RECENT = 8;
+        private static final int SMALL = 24, MOST_CELLS = 64, MOST_QUERY_CELLS = 4096, RECENT = 64;
+        private static final long EMPTY = -1L;
         private static final ThreadLocal<Object[][]> CACHE = ThreadLocal.withInitial(() -> new Object[RECENT][]);
 
-        private final java.util.HashMap<Long, int[]> cells = new java.util.HashMap<>();
+        private final long[] keys;
+        private final int[][] values;
+        private final int mask;
         private final int[] big;
         private final int size;
 
         static BoxIndex of(List<WorldBox> boxes) {
             if (boxes.size() < SMALL) { return null; }
             Object[][] recent = CACHE.get();
-            for (Object[] e : recent) {
-                if (e != null && ((java.lang.ref.WeakReference<?>) e[0]).get() == boxes) { return (BoxIndex) e[1]; }
+            for (int i = 0; i < recent.length; i++) {
+                Object[] e = recent[i];
+                if (e != null && ((java.lang.ref.WeakReference<?>) e[0]).get() == boxes) {
+                    if (i > 0) {
+                        System.arraycopy(recent, 0, recent, 1, i);
+                        recent[0] = e;
+                    }
+                    return (BoxIndex) e[1];
+                }
             }
             BoxIndex index = new BoxIndex(boxes);
             System.arraycopy(recent, 0, recent, 1, RECENT - 1);
@@ -112,25 +124,90 @@ public final class ContactSolver {
 
         private BoxIndex(List<WorldBox> boxes) {
             size = boxes.size();
-            java.util.HashMap<Long, java.util.ArrayList<Integer>> building = new java.util.HashMap<>();
-            java.util.ArrayList<Integer> large = new java.util.ArrayList<>();
+            int cap = 16;
+            while (cap < size * 2) { cap <<= 1; }
+            long[] k = new long[cap];
+            java.util.Arrays.fill(k, EMPTY);
+            int[][] v = new int[cap][];
+            int[] len = new int[cap];
+            int m = cap - 1, used = 0;
+            int[] large = new int[8];
+            int largeCount = 0;
             for (int i = 0; i < size; i++) {
                 WorldBox b = boxes.get(i);
                 long x0 = cell(b.min().x()), y0 = cell(b.min().y()), z0 = cell(b.min().z()), x1 = cell(b.max().x()), y1 = cell(b.max().y()), z1 = cell(b.max().z());
-                if (x0 == Long.MIN_VALUE || x1 == Long.MIN_VALUE || (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > MOST_CELLS) { large.add(i); continue; }
+                if (x0 == Long.MIN_VALUE || x1 == Long.MIN_VALUE || y0 == Long.MIN_VALUE || y1 == Long.MIN_VALUE || z0 == Long.MIN_VALUE || z1 == Long.MIN_VALUE
+                        || (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > MOST_CELLS) {
+                    if (largeCount == large.length) { large = java.util.Arrays.copyOf(large, large.length * 2); }
+                    large[largeCount++] = i;
+                    continue;
+                }
                 for (long x = x0; x <= x1; x++) {
                     for (long y = y0; y <= y1; y++) {
-                        for (long z = z0; z <= z1; z++) { building.computeIfAbsent(key(x, y, z), k -> new java.util.ArrayList<>()).add(i); }
+                        for (long z = z0; z <= z1; z++) {
+                            if (used * 2 >= k.length) {
+                                int nc = k.length << 1, nm = nc - 1;
+                                long[] nk = new long[nc];
+                                java.util.Arrays.fill(nk, EMPTY);
+                                int[][] nv = new int[nc][];
+                                int[] nlen = new int[nc];
+                                for (int s = 0; s < k.length; s++) {
+                                    if (k[s] == EMPTY) { continue; }
+                                    int slot = mix(k[s]) & nm;
+                                    while (nk[slot] != EMPTY) { slot = (slot + 1) & nm; }
+                                    nk[slot] = k[s]; nv[slot] = v[s]; nlen[slot] = len[s];
+                                }
+                                k = nk; v = nv; len = nlen; m = nm;
+                            }
+                            long ck = key(x, y, z);
+                            int slot = mix(ck) & m;
+                            while (k[slot] != EMPTY && k[slot] != ck) { slot = (slot + 1) & m; }
+                            if (k[slot] == EMPTY) {
+                                k[slot] = ck;
+                                v[slot] = new int[]{i, 0, 0, 0};
+                                len[slot] = 1;
+                                used++;
+                            } else {
+                                int[] bucket = v[slot];
+                                int c = len[slot];
+                                if (c == bucket.length) { bucket = java.util.Arrays.copyOf(bucket, bucket.length * 2); v[slot] = bucket; }
+                                bucket[c] = i;
+                                len[slot] = c + 1;
+                            }
+                        }
                     }
                 }
             }
-            for (var e : building.entrySet()) { cells.put(e.getKey(), e.getValue().stream().mapToInt(Integer::intValue).toArray()); }
-            big = large.stream().mapToInt(Integer::intValue).toArray();
+            for (int s = 0; s < k.length; s++) {
+                if (k[s] != EMPTY && len[s] != v[s].length) { v[s] = java.util.Arrays.copyOf(v[s], len[s]); }
+            }
+            keys = k;
+            values = v;
+            mask = m;
+            big = largeCount == 0 ? new int[0] : java.util.Arrays.copyOf(large, largeCount);
+        }
+
+        private static int mix(long h) {
+            h ^= h >>> 33;
+            h *= 0xff51afd7ed558ccdL;
+            h ^= h >>> 33;
+            return (int) h;
+        }
+
+        private int[] get(long ck) {
+            int slot = mix(ck) & mask;
+            while (true) {
+                long existing = keys[slot];
+                if (existing == EMPTY) { return null; }
+                if (existing == ck) { return values[slot]; }
+                slot = (slot + 1) & mask;
+            }
         }
 
         /** A coordinate's cell (Long.MIN_VALUE where it is not finite or far out). */
         private static long cell(double v) { return Double.isFinite(v) && Math.abs(v) < 1e9 ? (long) Math.floor(v) : Long.MIN_VALUE; }
 
+        /** 63-bit cell key (always nonnegative, so never equals EMPTY = -1L). */
         private static long key(long x, long y, long z) { return ((x & 0x1FFFFFL) << 42) | ((y & 0x1FFFFFL) << 21) | (z & 0x1FFFFFL); }
 
         /** The indices of the boxes that may touch a box, ascending (every index where the box is too big to bucket). */
@@ -148,7 +225,7 @@ public final class ContactSolver {
             for (long x = x0; x <= x1; x++) {
                 for (long y = y0; y <= y1; y++) {
                     for (long z = z0; z <= z1; z++) {
-                        int[] in = cells.get(key(x, y, z));
+                        int[] in = get(key(x, y, z));
                         if (in == null) { continue; }
                         if (n + in.length > found.length) { found = java.util.Arrays.copyOf(found, Math.max(2 * found.length, n + in.length)); }
                         System.arraycopy(in, 0, found, n, in.length);
@@ -169,7 +246,7 @@ public final class ContactSolver {
         int[] at(Vec3d point) {
             long x = cell(point.x()), y = cell(point.y()), z = cell(point.z());
             if (x == Long.MIN_VALUE || y == Long.MIN_VALUE || z == Long.MIN_VALUE) { return near(new WorldBox(point, point)); }
-            int[] in = cells.get(key(x, y, z));
+            int[] in = get(key(x, y, z));
             if (in == null) { return big; }
             if (big.length == 0) { return in; }
             int[] both = java.util.Arrays.copyOf(in, in.length + big.length);

@@ -64,7 +64,7 @@ JDK 21. On Windows `.\dev.ps1 build` (it finds a JDK 21 and runs Gradle); elsewh
 ```
 ./gradlew build                 # the game JAR in neoforge's build/libs
 ./gradlew publish               # AeroCore's Maven folder build/repo, which hdfv builds against
-./gradlew :physics:test         # the physics tests (about 700)
+./gradlew :physics:test         # the physics tests (about 820)
 ./gradlew :neoforge:runGameTestServer
 ```
 

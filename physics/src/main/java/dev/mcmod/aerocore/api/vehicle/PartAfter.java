@@ -128,4 +128,37 @@ public final class PartAfter {
     public void diagnostic(String key, double value) {
         prepared.diagnostics().computeIfAbsent(installed.id(), k -> new LinkedHashMap<>()).put(key, value);
     }
+
+    // ----- same-step solved DC electric bus & battery energy (0.44) -----
+
+    /** Exact solved bus voltage (V) for this step (0 when unseen). */
+    public double electricVoltage(String bus) { double[] e = prepared.electricBuses().get(bus); return e == null ? 0 : e[0]; }
+    /** Exact share (0..1) of load demand satisfied this step (1 when unseen). */
+    public double electricDemandShare(String bus) { double[] e = prepared.electricBuses().get(bus); return e == null ? 1 : e[1]; }
+    /** Exact share (0..1) of dispatchable supply (generator/fuel cell) used this step. */
+    public double electricGenLoad(String bus) { double[] e = prepared.electricBuses().get(bus); return e == null ? 0 : e[2]; }
+    /** Exact share (0..1) of regenerative braking power accepted this step. */
+    public double electricRegenShare(String bus) { double[] e = prepared.electricBuses().get(bus); return e == null ? 0 : e[3]; }
+    /** Exact battery dispatch (-1 full charge .. +1 full discharge) for this step. */
+    public double electricBatteryDispatch(String bus) { double[] e = prepared.electricBuses().get(bus); return e == null ? 0 : e[4]; }
+    /** Exact share (0..1) of brake resistor / dump sink used this step. */
+    public double electricSinkLoad(String bus) { double[] e = prepared.electricBuses().get(bus); return e == null ? 0 : e[5]; }
+    /** Total demand (W) posted on {@code bus} this step. */
+    public double electricDemandW(String bus) { double[] e = prepared.electricBuses().get(bus); return e == null ? 0 : e[7]; }
+    /** Weighted average battery state of charge (0..1) on {@code bus} at step start (-1 if none). */
+    public double electricSoc(String bus) { double[] e = prepared.electricBuses().get(bus); return e == null ? -1 : e[9]; }
+
+    /** Stored energy (J) in this part's {@code k}-th {@link Part.EnergyStore}. */
+    public double batteryJ(int k) {
+        if (k < 0 || k >= installed.part().energyStores().size()) { throw new IndexOutOfBoundsException("Energy store " + k); }
+        return st.batteryJ[prepared.vehicle().firstBattery(installed.index()) + k];
+    }
+    /** Nominal capacity (J) of this part's {@code k}-th {@link Part.EnergyStore}. */
+    public double batteryCapacityJ(int k) { return installed.part().energyStores().get(k).capacityJ(); }
+    /** Updates stored energy (J) in this part's {@code k}-th {@link Part.EnergyStore}, clamped to [0, capacityJ]. */
+    public void setBatteryJ(int k, double joules) {
+        if (k < 0 || k >= installed.part().energyStores().size()) { throw new IndexOutOfBoundsException("Energy store " + k); }
+        if (!Double.isFinite(joules)) { throw new IllegalArgumentException("Battery energy must be finite"); }
+        st.batteryJ[prepared.vehicle().firstBattery(installed.index()) + k] = Math.clamp(joules, 0.0, batteryCapacityJ(k));
+    }
 }

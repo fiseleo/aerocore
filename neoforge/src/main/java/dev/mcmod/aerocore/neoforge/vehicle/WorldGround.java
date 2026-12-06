@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 /**
@@ -18,16 +19,21 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * each block's collision shape, so slabs, stairs, snow layers, carpets and multi-box shapes count as they are; a cell
  * also tries the block below it (fences and walls stand 1.5 m tall). The surface is GroundSurfaces' (wet in rain).
  * 0.42: a block that implements SlopedGround (a road ramp) is met on its sloped top, with the slope's normal.
+ * 0.44: scalar DDA and analytical slab intersection for full solid cubes (falling back to VoxelShape.clip when
+ * starting inside or grazing), avoiding per-ray heap allocations across tracked vehicles' roller rays.
  * Blocks in chunks that are not loaded are no ground (never loads a chunk). Shapes and surfaces are kept until clear(),
  * which the owner calls once a tick (blocks may change between ticks, not within one).
  */
 public final class WorldGround implements Ground {
     /** slope: the block's sloped top (0.42, SlopedGround), or null: its shape is the ground. */
-    private record Cell(VoxelShape shape, GroundContact.Surface surface, dev.mcmod.aerocore.api.ground.SlopedCell slope) {}
-    private static final Cell EMPTY = new Cell(null, null, null);
+    private record Cell(VoxelShape shape, boolean fullCube, GroundContact.Surface surface, dev.mcmod.aerocore.api.ground.SlopedCell slope) {}
+    private static final Cell EMPTY = new Cell(null, false, null, null);
+    private static final Hit FALLBACK = new Hit(Vec3d.ZERO, Vec3d.Y, 0, GroundContact.Surface.SOIL);
+    private static final Vec3d POS_X = Vec3d.X, NEG_X = Vec3d.X.scale(-1), POS_Y = Vec3d.Y, NEG_Y = Vec3d.Y.scale(-1), POS_Z = Vec3d.Z, NEG_Z = Vec3d.Z.scale(-1);
 
     private final Level level;
     private final Long2ObjectOpenHashMap<Cell> cells = new Long2ObjectOpenHashMap<>();
+    private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
 
     public WorldGround(Level level) { this.level = level; }
 
@@ -36,43 +42,118 @@ public final class WorldGround implements Ground {
 
     @Override public Hit cast(Vec3d from, Vec3d direction, double maxM) {
         if (!(maxM > 0) || !Double.isFinite(maxM)) { return null; }
-        Vec3 start = new Vec3(from.x(), from.y(), from.z()), end = new Vec3(from.x() + direction.x() * maxM, from.y() + direction.y() * maxM,
-                from.z() + direction.z() * maxM);
-        int x = (int) Math.floor(from.x()), y = (int) Math.floor(from.y()), z = (int) Math.floor(from.z());
-        double[] o = {from.x(), from.y(), from.z()}, d = {direction.x(), direction.y(), direction.z()};
-        int[] cell = {x, y, z}, step = new int[3];
-        double[] next = new double[3], delta = new double[3];
-        for (int k = 0; k < 3; k++) {
-            if (d[k] > 0) { step[k] = 1; next[k] = (cell[k] + 1 - o[k]) / d[k]; delta[k] = 1 / d[k]; }
-            else if (d[k] < 0) { step[k] = -1; next[k] = (o[k] - cell[k]) / -d[k]; delta[k] = -1 / d[k]; }
-            else { next[k] = Double.POSITIVE_INFINITY; delta[k] = Double.POSITIVE_INFINITY; }
-        }
+        double fx = from.x(), fy = from.y(), fz = from.z();
+        double dx = direction.x(), dy = direction.y(), dz = direction.z();
+        double dirLenSq = dx * dx + dy * dy + dz * dz;
+        double dirLen = Math.abs(dirLenSq - 1) < 1e-12 ? 1.0 : Math.sqrt(dirLenSq);
+        int cx = (int) Math.floor(fx), cy = (int) Math.floor(fy), cz = (int) Math.floor(fz);
+        int sx, sy, sz;
+        double nx, ny, nz, tx, ty, tz;
+        if (dx > 0) { sx = 1; nx = (cx + 1 - fx) / dx; tx = 1 / dx; }
+        else if (dx < 0) { sx = -1; nx = (fx - cx) / -dx; tx = 1 / -dx; }
+        else { sx = 0; nx = Double.POSITIVE_INFINITY; tx = Double.POSITIVE_INFINITY; }
+        if (dy > 0) { sy = 1; ny = (cy + 1 - fy) / dy; ty = 1 / dy; }
+        else if (dy < 0) { sy = -1; ny = (fy - cy) / -dy; ty = 1 / -dy; }
+        else { sy = 0; ny = Double.POSITIVE_INFINITY; ty = Double.POSITIVE_INFINITY; }
+        if (dz > 0) { sz = 1; nz = (cz + 1 - fz) / dz; tz = 1 / dz; }
+        else if (dz < 0) { sz = -1; nz = (fz - cz) / -dz; tz = 1 / -dz; }
+        else { sz = 0; nz = Double.POSITIVE_INFINITY; tz = Double.POSITIVE_INFINITY; }
+        Vec3 start = null, end = null;
         Hit best = null;
         // at most the cells a segment of length maxM can cross, plus slack
         int limit = 3 * ((int) Math.ceil(maxM) + 2);
         for (int visited = 0; visited < limit; visited++) {
             for (int below = 0; below <= 1; below++) {
-                Hit hit = clip(cell[0], cell[1] - below, cell[2], start, end, from, direction, maxM);
+                int by = cy - below;
+                Cell c = cell(cx, by, cz);
+                if (c.shape() == null) { continue; }
+                Hit hit;
+                if (c.fullCube() && c.slope() == null) {
+                    hit = clipUnitCube(cx, by, cz, fx, fy, fz, dx, dy, dz, maxM, dirLen, c.surface());
+                    if (hit == FALLBACK) {
+                        if (start == null) { start = new Vec3(fx, fy, fz); end = new Vec3(fx + dx * maxM, fy + dy * maxM, fz + dz * maxM); }
+                        hit = clipShape(c, cx, by, cz, start, end, from, direction, maxM);
+                    }
+                } else {
+                    if (start == null) { start = new Vec3(fx, fy, fz); end = new Vec3(fx + dx * maxM, fy + dy * maxM, fz + dz * maxM); }
+                    hit = clipShape(c, cx, by, cz, start, end, from, direction, maxM);
+                }
                 if (hit != null && (best == null || hit.distanceM() < best.distanceM())) { best = hit; }
             }
-            int axis = next[0] <= next[1] ? (next[0] <= next[2] ? 0 : 2) : (next[1] <= next[2] ? 1 : 2);
-            double entry = next[axis];
-            if (entry > maxM || (best != null && best.distanceM() <= entry)) { break; }
-            cell[axis] += step[axis];
-            next[axis] += delta[axis];
+            double entry;
+            if (nx <= ny && nx <= nz) {
+                entry = nx;
+                if (entry > maxM || (best != null && best.distanceM() <= entry)) { break; }
+                cx += sx; nx += tx;
+            } else if (ny <= nz) {
+                entry = ny;
+                if (entry > maxM || (best != null && best.distanceM() <= entry)) { break; }
+                cy += sy; ny += ty;
+            } else {
+                entry = nz;
+                if (entry > maxM || (best != null && best.distanceM() <= entry)) { break; }
+                cz += sz; nz += tz;
+            }
         }
         return best;
     }
 
-    private Hit clip(int x, int y, int z, Vec3 start, Vec3 end, Vec3d from, Vec3d direction, double maxM) {
-        Cell c = cell(x, y, z);
-        if (c.shape() == null) { return null; }
+    /** Analytical ray vs [x,x+1]x[y,y+1]x[z,z+1] slab; returns FALLBACK when starting inside or right on a face. */
+    static Hit clipUnitCube(int x, int y, int z, double fx, double fy, double fz, double dx, double dy, double dz,
+                            double maxM, double dirLen, GroundContact.Surface surface) {
+        double tNear = Double.NEGATIVE_INFINITY, tFar = Double.POSITIVE_INFINITY;
+        int hitAxis = -1, hitSign = 0;
+        if (Math.abs(dx) < 1e-12) {
+            if (fx < x || fx > x + 1) { return null; }
+        } else {
+            double inv = 1.0 / dx;
+            double t0 = (x - fx) * inv, t1 = (x + 1 - fx) * inv;
+            int s = -1;
+            if (t0 > t1) { double tmp = t0; t0 = t1; t1 = tmp; s = 1; }
+            if (t0 > tNear) { tNear = t0; hitAxis = 0; hitSign = s; }
+            if (t1 < tFar) { tFar = t1; }
+            if (tNear > tFar) { return null; }
+        }
+        if (Math.abs(dy) < 1e-12) {
+            if (fy < y || fy > y + 1) { return null; }
+        } else {
+            double inv = 1.0 / dy;
+            double t0 = (y - fy) * inv, t1 = (y + 1 - fy) * inv;
+            int s = -1;
+            if (t0 > t1) { double tmp = t0; t0 = t1; t1 = tmp; s = 1; }
+            if (t0 > tNear) { tNear = t0; hitAxis = 1; hitSign = s; }
+            if (t1 < tFar) { tFar = t1; }
+            if (tNear > tFar) { return null; }
+        }
+        if (Math.abs(dz) < 1e-12) {
+            if (fz < z || fz > z + 1) { return null; }
+        } else {
+            double inv = 1.0 / dz;
+            double t0 = (z - fz) * inv, t1 = (z + 1 - fz) * inv;
+            int s = -1;
+            if (t0 > t1) { double tmp = t0; t0 = t1; t1 = tmp; s = 1; }
+            if (t0 > tNear) { tNear = t0; hitAxis = 2; hitSign = s; }
+            if (t1 < tFar) { tFar = t1; }
+            if (tNear > tFar) { return null; }
+        }
+        if (tFar < 0 || tNear > maxM) { return null; }
+        if (tNear <= 1e-6 || hitAxis < 0) { return FALLBACK; }
+        Vec3d normal = switch (hitAxis) {
+            case 0 -> hitSign > 0 ? POS_X : NEG_X;
+            case 1 -> hitSign > 0 ? POS_Y : NEG_Y;
+            default -> hitSign > 0 ? POS_Z : NEG_Z;
+        };
+        return new Hit(new Vec3d(fx + dx * tNear, fy + dy * tNear, fz + dz * tNear), normal, tNear * dirLen, surface);
+    }
+
+    private Hit clipShape(Cell c, int x, int y, int z, Vec3 start, Vec3 end, Vec3d from, Vec3d direction, double maxM) {
         // 0.42: a sloped block's top is its plane; its shape (steps) only gives the cell's sides
         if (c.slope() != null) {
             Hit top = c.slope().cast(from, direction, maxM, c.surface());
             if (top != null) { return top; }
         }
-        BlockHitResult r = c.shape().clip(start, end, new BlockPos(x, y, z));
+        cursor.set(x, y, z);
+        BlockHitResult r = c.shape().clip(start, end, cursor);
         if (r == null) { return null; }
         Vec3d normal = new Vec3d(r.getDirection().getStepX(), r.getDirection().getStepY(), r.getDirection().getStepZ());
         if (c.slope() != null) {
@@ -97,14 +178,14 @@ public final class WorldGround implements Ground {
         long key = BlockPos.asLong(x, y, z);
         Cell c = cells.get(key);
         if (c != null) { return c; }
-        BlockPos pos = new BlockPos(x, y, z);
-        if (!level.hasChunkAt(pos)) {
+        cursor.set(x, y, z);
+        if (!level.hasChunkAt(cursor)) {
             c = EMPTY;
         } else {
-            BlockState state = level.getBlockState(pos);
-            VoxelShape shape = state.isAir() ? null : state.getCollisionShape(level, pos, CollisionContext.empty());
+            BlockState state = level.getBlockState(cursor);
+            VoxelShape shape = state.isAir() ? null : state.getCollisionShape(level, cursor, CollisionContext.empty());
             double[] slope = state.getBlock() instanceof SlopedGround sloped ? sloped.groundSlope(state) : null;
-            c = shape == null || shape.isEmpty() ? EMPTY : new Cell(shape, GroundSurfaces.of(level, pos),
+            c = shape == null || shape.isEmpty() ? EMPTY : new Cell(shape, shape == Shapes.block(), GroundSurfaces.of(level, cursor.immutable()),
                     slope == null || slope.length != 3 ? null : new dev.mcmod.aerocore.api.ground.SlopedCell(x, y, z, slope[0], slope[1], slope[2]));
         }
         cells.put(key, c);
