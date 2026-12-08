@@ -133,7 +133,7 @@ class FluidPhysicsTest {
 
     @Test void rejectsInvalidFluidGeometryAndUnsupportedEnvelope() {
         assertThrows(IllegalArgumentException.class, () -> Atmosphere.atAltitude(Double.NaN, Vec3d.ZERO));
-        assertThrows(IllegalArgumentException.class, () -> Atmosphere.atAltitude(32001, Vec3d.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> Atmosphere.atAltitude(120001, Vec3d.ZERO));
         // 0.28: the 20-32 km layer (ICAO at 30 km geopotential: 226.65 K, 1171.87 Pa; 1197.0 Pa is the geometric 30 km), continuous at 20 km
         assertEquals(226.65, Atmosphere.atAltitude(30000, Vec3d.ZERO).temperatureKelvin(), 1e-9);
         assertEquals(1171.87, Atmosphere.atAltitude(30000, Vec3d.ZERO).pressurePa(), 0.5);

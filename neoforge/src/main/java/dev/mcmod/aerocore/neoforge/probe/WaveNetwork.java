@@ -61,7 +61,8 @@ public final class WaveNetwork {
         event.registrar("1").playToClient(RegionsPayload.TYPE, RegionsPayload.STREAM_CODEC,
                 (payload, context) -> clientHandler.accept(payload))
                 .playToClient(ScalesPayload.TYPE, ScalesPayload.STREAM_CODEC, (payload, context) -> clientScales.accept(payload))
-                .playToClient(WorldWind.WindPayload.TYPE, WorldWind.WindPayload.STREAM_CODEC, (payload, context) -> WorldWind.accept(payload));
+                .playToClient(WorldWind.WindPayload.TYPE, WorldWind.WindPayload.STREAM_CODEC, (payload, context) -> WorldWind.accept(payload))
+                .playToClient(WorldStorms.StormsPayload.TYPE, WorldStorms.StormsPayload.STREAM_CODEC, (payload, context) -> WorldStorms.accept(payload));
     }
 
     public static void sync(ServerLevel level) {

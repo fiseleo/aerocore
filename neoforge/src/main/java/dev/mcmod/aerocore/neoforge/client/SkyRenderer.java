@@ -89,21 +89,48 @@ public final class SkyRenderer {
 
     /** The last state and its inputs: several readers ask each frame, and the hemisphere mean costs 512 sky samples. */
     private static State lastState;
-    private static double lastAngle = Double.NaN, lastRain, lastStorm;
+    private static double lastAngle = Double.NaN, lastRain, lastStorm, lastSpace;
+    private static volatile double stratosphereY = dev.mcmod.aerocore.api.Atmosphere.DEFAULT_STRATOSPHERE_GAME_Y;
+    private static volatile double karmanY = dev.mcmod.aerocore.api.Atmosphere.DEFAULT_KARMAN_GAME_Y;
+
+    /** Configures the near-space sky-darkening altitude band (metres above sea level). */
+    public static void setSpaceAltitudes(double stratAboveSeaM, double karmanAboveSeaM) {
+        stratosphereY = Math.max(200.0, stratAboveSeaM);
+        karmanY = Math.max(stratosphereY + 200.0, karmanAboveSeaM);
+        lastState = null;
+    }
 
     private static State state(ClientLevel level, float partial) {
         double angle = level.getTimeOfDay(partial) * 2 * Math.PI, sunY = Math.cos(angle);
         double rain = level.getRainLevel(partial), storm = level.getThunderLevel(partial);
+        double space = 0.0;
+        // 0.45 M2: local moving storm cells / fog banks smoothly darken & increase overcast turbidity at camera
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.gameRenderer != null) {
+            var cam = mc.gameRenderer.getMainCamera().getPosition();
+            double t = (level.getGameTime() + partial) * MinecraftUnits.TICK_SECONDS;
+            var local = dev.mcmod.aerocore.neoforge.probe.WorldStorms.sample(level, cam.x, cam.y, cam.z, t, 20_000.0);
+            if (local.intensity() > 0.01) {
+                rain = Math.max(rain, Math.min(1.0, local.intensity() * 0.95));
+                storm = Math.max(storm, Math.min(1.0, local.reflectivityDbz() / 52.0));
+            }
+            // 0.45 M7: smoothly darken daylight sky into indigo stratosphere and pitch-black near-space
+            space = dev.mcmod.aerocore.api.Atmosphere.spaceSkyFactor(cam.y - level.getSeaLevel(), stratosphereY, karmanY);
+        }
         State last = lastState;
-        if (last != null && angle == lastAngle && rain == lastRain && storm == lastStorm) { return last; }
+        if (last != null && Math.abs(angle - lastAngle) < 1e-6
+                && Math.abs(rain - lastRain) < 0.004
+                && Math.abs(storm - lastStorm) < 0.004
+                && Math.abs(space - lastSpace) < 0.004) { return last; }
         Vector3f sun = new Vector3f((float) -Math.sin(angle), (float) sunY, 0);
         double turbidity = CLEAR_TURBIDITY + (HAZY_TURBIDITY - CLEAR_TURBIDITY) * rain;
         double daylight = Math.clamp(Math.cos(angle) * 2 + 0.5, 0, 1);
+        if (space > 0) { daylight *= (1.0 - 0.96 * space); }
         SkyModel.Clear clear = SkyModel.clear(turbidity, Math.acos(Math.clamp(sunY, -1, 1)));
         // Exposure relative to the zenith (the shader's unit), for the hemisphere's mean.
         double exposure = EXPOSURE * clear.zenithLuminance() / clear.meanLuminance();
         State s = new State(clear, sun, daylight, rain, storm, exposure);
-        lastAngle = angle; lastRain = rain; lastStorm = storm; lastState = s;
+        lastAngle = angle; lastRain = rain; lastStorm = storm; lastSpace = space; lastState = s;
         return s;
     }
 
@@ -180,7 +207,27 @@ public final class SkyRenderer {
         double h = Math.hypot(look.x, look.z);
         double dx = h > 1e-6 ? look.x / h : 1, dz = h > 1e-6 ? look.z / h : 0, elevation = Math.toRadians(2);
         float[] c = colour(state(level, (float) event.getPartialTick()), dx * Math.cos(elevation), Math.sin(elevation), dz * Math.cos(elevation));
-        event.setRed(c[0]); event.setGreen(c[1]); event.setBlue(c[2]);
+        float flash = StormClientEffects.lightningFlash((float) event.getPartialTick());
+        event.setRed(Math.min(1f, c[0] + flash * 0.55f));
+        event.setGreen(Math.min(1f, c[1] + flash * 0.60f));
+        event.setBlue(Math.min(1f, c[2] + flash * 0.72f));
+    }
+
+    /** 0.45 M2: tightens in-air fog distance inside local moving fog banks, squalls, and supercells. */
+    @SubscribeEvent public static void fogDistance(ViewportEvent.RenderFog event) {
+        Camera camera = event.getCamera();
+        ClientLevel level = Minecraft.getInstance().level;
+        if (level == null || camera.getFluidInCamera() != FogType.NONE) { return; }
+        var p = camera.getPosition();
+        double vis = dev.mcmod.aerocore.neoforge.probe.WorldAir.visibilityAt(level, p.x, p.y, p.z, (float) event.getPartialTick());
+        if (vis >= 1400.0) { return; }
+        float far = event.getFarPlaneDistance();
+        float targetFar = (float) Math.clamp(vis * 0.72, 22.0, far);
+        if (targetFar < far - 1f) {
+            event.setNearPlaneDistance(Math.min(event.getNearPlaneDistance(), targetFar * 0.12f));
+            event.setFarPlaneDistance(targetFar);
+            event.setCanceled(true);
+        }
     }
 
     /** Clouds drift with the wind at 200 m. */

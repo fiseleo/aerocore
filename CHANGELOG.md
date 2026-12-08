@@ -3,6 +3,38 @@
 AeroCore's versions, newest first. Before 0.41 AeroCore was not released; the detailed development log (in Traditional
 Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's validation is in [docs](docs).
 
+## 0.45.0: M1–M7 — exotic piston layouts, n-turbo forced induction, dynamic storms, VFX, tethers & aerospace
+
+- **M1 — Exotic piston kinematics, superchargers & `turboCount` (1..12)** (`CrankKinematics`, `TwoStrokeScavenging`,
+  `Supercharger`, `EngineRuntime`, `Friction`, `PistonEngineNoise`):
+  - Added kinematics, balance, firing intervals, and procedural acoustics for five exotic piston layouts:
+    `DELTIC` (opposed-piston triangular 2-stroke), `H_ENGINE` (twin-crank horizontally opposed), `SPLIT_SINGLE`
+    (twingle shared combustion chamber), `U_ENGINE` (twin-parallel crankshafts), and `X_ENGINE` (four-bank cruciform).
+  - Added six forced-induction configurations (`TURBO`, `TWIN_TURBO`, `ROOTS`, `TWIN_SCREW`, `CENTRIFUGAL`,
+    `TWINCHARGED`) plus configurable parallel `turboCount` (`1..12`) with parasitic drive loss and map scaling.
+- **M2 — Moving storm cells, turbulence, swell & local visibility** (`api.weather.StormCell`, `StormField`,
+  `AtmosphericTurbulence`; `WorldStorms`, `WeatherCommands`, `WorldWind`, `WorldAir`, `SeaSurface`, `FieldLamps`,
+  `StormClientEffects`):
+  - Added `SQUALL`, `SUPERCELL`, `FOG_BANK` (`topY = 230`), and `GALE` storm cells with advection, wind shear,
+    crosswind decomposition, Dryden turbulence, storm-coupled sea swell, Koschmieder local fog visibility,
+    wind-slanted rain, delayed thunder, and Nexrad reflectivity grid (`radarGrid` / `radarColorArgb`).
+  - Added `/aerocore weather <spawn|clear|list|natural>` commands.
+- **M3 — Exhaust vacuum plumes & condensation / plasma sheaths** (`PlumeRenderer`, `VaporConeRenderer`):
+  - Added 10-argument `PlumeRenderer.draw(..., expansionFactor)` for radial vacuum bell-plume expansion (`0.75×..4.5×`)
+    with Mach shock diamonds; added `VaporConeRenderer.drawVaporCone` (Prandtl-Glauert transonic cone) and
+    `VaporConeRenderer.drawPlasmaSheath` (hypersonic reentry bow shock).
+- **M4 — Winch tether physics** (`api.physics.TetherForce`):
+  - Added generic damped elastic steel-cable tether force model supporting terrain anchor points and vehicle-to-vehicle
+    towing loads via `PartVehicle.addEntityLoad`.
+- **M7 — Near-space atmosphere, liquid rockets & reentry heating** (`Atmosphere`, `api.engine.LiquidRocket`,
+  `api.engine.ReentryHeat`, `SkyRenderer`):
+  - Extended US76 `Atmosphere` smoothly to 120 km lower thermosphere (bit-identical `<= 32 km`), adding inverse-square
+    `gravityAt`, `gameAltitudeToGeoM`, and `spaceSkyFactor`.
+  - Added `LiquidRocket` (`LOX_RP1`, `LOX_LH2`, `LOX_LCH4` isentropic De Laval nozzle altitude compensation) and
+    `ReentryHeat` (Sutton-Graves convective stagnation flux, Stefan-Boltzmann radiation, PICA ablation, radio blackout).
+  - Added configurable `SkyRenderer.setSpaceAltitudes(stratY, karmanY)` with `lastSpace` sky-mesh cache invalidation.
+- **Compatibility**: Existing 0.44.0 saves and blueprints load unchanged.
+
 ## 0.44.0: M1–M6 — perf, electric/hybrid/fuel-cell, agri/forestry, submarines, avionics & rail
 
 - **M1 — Multi-vehicle physics performance & joint interpolation** (`ContactSolver`, `WorldObstacles`, `WorldGround`,

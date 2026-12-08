@@ -119,25 +119,63 @@ public final class PistonEngineNoise implements Voice {
      */
     public static double[] firingAngles(double[] tdcDeg) {
         int n = tdcDeg.length;
-        if (n > 20) { throw new IllegalArgumentException("at most 20 cylinders"); }
+        if (n < 1) { return new double[0]; }
+        if (n > 48) { throw new IllegalArgumentException("at most 48 cylinders"); }
         double[] base = new double[n];
         for (int i = 0; i < n; i++) { base[i] = ((tdcDeg[i] % 360) + 360) % 360; }
-        double[] best = null;
-        double bestScore = Double.MAX_VALUE;
-        double[] trial = new double[n], sorted = new double[n];
-        for (int mask = 0; mask < (1 << n); mask++) {
-            if ((mask & 1) != 0) { continue; }   // cylinder 0 fires in the first turn
-            for (int i = 0; i < n; i++) { trial[i] = base[i] + (((mask >> i) & 1) == 1 ? 360 : 0); }
-            System.arraycopy(trial, 0, sorted, 0, n);
-            java.util.Arrays.sort(sorted);
-            double ideal = 720.0 / n, score = 0;
-            for (int i = 0; i < n; i++) {
-                double gap = (i + 1 < n ? sorted[i + 1] : sorted[0] + 720) - sorted[i];
-                score += (gap - ideal) * (gap - ideal);
+        // Keep exact optimal exhaustive search for n <= 12 (identical to 0.37-0.44); use O(n log n) balanced split for high-cylinder layouts (H16, Deltic-18, H24, X24).
+        if (n <= 12) {
+            double[] best = null;
+            double bestScore = Double.MAX_VALUE;
+            double[] trial = new double[n], sorted = new double[n];
+            for (int mask = 0; mask < (1 << n); mask++) {
+                if ((mask & 1) != 0) { continue; }   // cylinder 0 fires in the first turn
+                for (int i = 0; i < n; i++) { trial[i] = base[i] + (((mask >> i) & 1) == 1 ? 360 : 0); }
+                System.arraycopy(trial, 0, sorted, 0, n);
+                java.util.Arrays.sort(sorted);
+                double ideal = 720.0 / n, score = 0;
+                for (int i = 0; i < n; i++) {
+                    double gap = (i + 1 < n ? sorted[i + 1] : sorted[0] + 720) - sorted[i];
+                    score += (gap - ideal) * (gap - ideal);
+                }
+                if (score < bestScore - 1e-9) { bestScore = score; best = trial.clone(); }
             }
-            if (score < bestScore - 1e-9) { bestScore = score; best = trial.clone(); }
+            return best;
         }
-        return best;
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) { order[i] = i; }
+        java.util.Arrays.sort(order, java.util.Comparator.comparingDouble(i -> base[i]));
+        double[] out = new double[n];
+        for (int k = 0; k < n; k++) {
+            int idx = order[k];
+            out[idx] = base[idx] + ((k & 1) == 1 ? 360.0 : 0.0);
+        }
+        return out;
+    }
+
+    /**
+     * Firing angles (deg in 0-720) for a two-stroke engine whose cylinders fire once per 360-degree crank turn (0.45):
+     * emits two events per cylinder ({@code tdc} and {@code tdc + 360}) so {@link Spec} synthesises the authentic 2x
+     * firing frequency through the existing 720-degree cycle loop.
+     */
+    public static double[] twoStrokeAngles(double[] tdcDeg) {
+        int n = tdcDeg.length;
+        double[] out = new double[n * 2];
+        for (int i = 0; i < n; i++) {
+            double a = ((tdcDeg[i] % 360) + 360) % 360;
+            out[i] = a;
+            out[i + n] = a + 360.0;
+        }
+        return out;
+    }
+
+    /** Doubles a bank-assignment array to pair with {@link #twoStrokeAngles(double[])} (0.45). */
+    public static int[] twoStrokeBanks(int[] bank) {
+        int n = bank.length;
+        int[] out = new int[n * 2];
+        System.arraycopy(bank, 0, out, 0, n);
+        System.arraycopy(bank, 0, out, n, n);
+        return out;
     }
 
     /** Sound power level (dB re 1 pW) of the engine running so (exhaust, intake and mechanics), 0-free-field. */

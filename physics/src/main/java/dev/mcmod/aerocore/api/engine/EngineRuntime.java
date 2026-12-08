@@ -10,6 +10,19 @@ public final class EngineRuntime {
     public static double torqueFromMep(double mepPa, double displacementM3) { return mepPa * displacementM3 / (4 * Math.PI); }
 
     /**
+     * Crank torque (N m) from a mean effective pressure (Pa) over total swept displacement (m^3) for either a two-stroke
+     * ({@code p Vd / (2 pi)}) or four-stroke ({@code p Vd / (4 pi)}) engine (0.45).
+     */
+    public static double torqueFromMep(double mepPa, double displacementM3, boolean twoStroke) {
+        return mepPa * displacementM3 / ((twoStroke ? 2 : 4) * Math.PI);
+    }
+
+    /** Firing cycles per second across {@code cylinders} at {@code rpm} (0.45: {@code n * rpm / 60} for two-stroke, {@code / 120} for four-stroke). */
+    public static double cyclesPerSecond(int cylinders, double rpm, boolean twoStroke) {
+        return cylinders * rpm / (twoStroke ? 60.0 : 120.0);
+    }
+
+    /**
      * Exhaust port pressure (Pa) of a production-like exhaust: Patton, Nitschke and Heywood's system loses
      * 0.178 (p_i/p_a S_p)^2 kPa of pumping mean effective pressure (SAE 890836, as given by Sandoval 2002, eq. 13), taken
      * as that much back pressure over ambient, times a factor (1 = a 1980s production system, about 0.5 free-flowing).

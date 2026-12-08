@@ -70,8 +70,8 @@ public final class SeaSurface {
     /** Wave time at the start of the level's current tick, s. */
     public static double time(Level level) { return level.getGameTime() * MinecraftUnits.TICK_SECONDS; }
 
-    /** How far the surface can move from the still level in this region, m (ambient waves plus wakes present). */
-    public static double reach(Level level, WaveRegion region) { return region.reach() + Wakes.maxElevation(level); }
+    /** How far the surface can move from the still level in this region, m (ambient waves plus wakes plus storm swell). */
+    public static double reach(Level level, WaveRegion region) { return region.reach() + Wakes.maxElevation(level) + WorldStorms.maxSwellBonus(level); }
 
     /**
      * True when the column through block (x, z) has its free surface at the region's still level: a still water
@@ -111,7 +111,8 @@ public final class SeaSurface {
     public static double surfaceY(Level level, WaveRegion region, double x, double z, double t) { return surfaceY(level, region, x, z, t, -1); }
     /** As above without the wake of entity id exclude (a boat does not float on its own wake). */
     public static double surfaceY(Level level, WaveRegion region, double x, double z, double t, int exclude) {
-        return region.stillWaterY() + region.elevation(x, z, t) + Wakes.elevation(level, region.stillWaterY(), x, z, exclude);
+        return region.stillWaterY() + region.elevation(x, z, t) + WorldStorms.swellElevation(level, x, z, t)
+                + Wakes.elevation(level, region.stillWaterY(), x, z, exclude);
     }
 
     /**

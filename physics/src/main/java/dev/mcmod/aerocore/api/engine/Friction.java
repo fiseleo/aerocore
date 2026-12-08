@@ -84,4 +84,27 @@ public final class Friction {
         double auxiliary = 6.23 + 5.22e-3 * na - 1.79e-7 * na * na;
         return new Breakdown(crankshaft, reciprocating, gas, valvetrain, auxiliary);
     }
+
+    /**
+     * Generalised FMEP (kPa) for multi-crankshaft, opposed-piston and port-scavenged two-stroke layouts (0.45).
+     * When {@code crankshafts == 1 && !opposedPiston && !portScavenged}, matches {@link #fmep} bit-for-bit.
+     * <ul>
+     *   <li>Extra crankshafts add main-seal and phasing-gear drag ({@link CrankKinematics#couplingGearLossFraction}).</li>
+     *   <li>Opposed-piston engines (Deltic) carry two piston skirts and ring packs per cylinder.</li>
+     *   <li>Port-scavenged engines (Deltic, split-single) have no poppet valves or camshafts ({@code valvetrain = 0}).</li>
+     * </ul>
+     */
+    public static Breakdown multiCrankFmep(Engine e, int crankshafts, boolean opposedPiston, boolean portScavenged,
+                                           double rpm, double intakePressurePa, double ambientPressurePa, double viscosityScaling) {
+        Breakdown base = fmep(e, rpm, intakePressurePa, ambientPressurePa, viscosityScaling);
+        int cranks = Math.max(1, crankshafts);
+        if (cranks == 1 && !opposedPiston && !portScavenged) { return base; }
+        double n = Math.max(rpm, 100);
+        double gearDragKpa = cranks > 1 ? CrankKinematics.couplingGearLossFraction(cranks) * (180.0 + 0.045 * n) : 0.0;
+        double crankTerm = base.crankshaft() * (1.0 + 0.55 * (cranks - 1)) + gearDragKpa;
+        double recipTerm = opposedPiston ? base.reciprocating() * 1.55 : base.reciprocating();
+        double gasTerm = opposedPiston ? base.gasLoading() * 1.35 : base.gasLoading();
+        double valveTerm = portScavenged ? 0.0 : base.valvetrain();
+        return new Breakdown(crankTerm, recipTerm, gasTerm, valveTerm, base.auxiliary());
+    }
 }

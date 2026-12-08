@@ -98,8 +98,8 @@ public final class FieldLamps {
         // the eye's threshold against the sky: bright day to ICAO's night floor, through the sky's darkening
         float dark = Math.clamp((1f - level.getSkyDarken(partial)) / 0.8f, 0f, 1f);
         double background = Math.exp(Math.log(Allard.DAY_BACKGROUND) + dark * (Math.log(Allard.NIGHT_BACKGROUND) - Math.log(Allard.DAY_BACKGROUND)));
-        double threshold = Allard.thresholdLux(background), visibility = WorldAir.visibilityM(level, partial);
         Vec3 eye = camera.getPosition();
+        double threshold = Allard.thresholdLux(background), visibility = WorldAir.visibilityAt(level, eye.x, eye.y, eye.z, partial);
         Vector3f look = camera.getLookVector();
         // a pixel's angle and the screen's corner off the axis, from the projection
         float tanY = 1f / projection.m11(), tanX = 1f / projection.m00();

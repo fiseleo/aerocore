@@ -133,28 +133,40 @@ public final class WorldWind {
 
     // ---------------------------------------------------------------- local wind
 
-    /** Mean horizontal wind at a point, m/s. */
+    /** Mean horizontal wind at a point, m/s (includes any moving storm cell at {@code (x, y, z)}). */
     public static Vec3d mean(Level level, double x, double y, double z) {
         Reference ref = reference(level);
-        if (ref.speedMps() == 0) { return Vec3d.ZERO; }
-        double speed = speed(level, ref, x, y, z);
-        return new Vec3d(speed * ref.directionX(), 0, speed * ref.directionZ());
+        Vec3d base = ref.speedMps() == 0 ? Vec3d.ZERO
+                : new Vec3d(speed(level, ref, x, y, z) * ref.directionX(), 0, speed(level, ref, x, y, z) * ref.directionZ());
+        if (WorldStorms.field(level).isEmpty()) { return base; }
+        double t = level.getGameTime() * MinecraftUnits.TICK_SECONDS;
+        return base.add(WorldStorms.sample(level, x, y, z, t, WorldAir.CLEAR_M).windDeltaMps());
     }
 
-    /** Gust at a point at time t (s), m/s (horizontal). */
+    /** Gust at a point at time t (s), m/s (horizontal; adds Dryden storm turbulence inside storm cells). */
     public static Vec3d gust(Level level, double x, double y, double z, double t) {
         Reference ref = reference(level);
-        if (ref.speedMps() == 0) { return Vec3d.ZERO; }
-        Upwind u = upwind(level, x, z, ref.directionRadians());
-        double height = y - u.ground, local = speed(level, ref, x, y, z);
-        WindGusts gusts = GUSTS.computeIfAbsent(level.dimension(), key -> new WindGusts(key.location().hashCode() * 31L + 7));
-        double sea = gusts.deviations(ref.speedMps())[0];
-        if (!(sea > 0) || local <= 0) { return Vec3d.ZERO; }
-        double scale = SurfaceWind.intensity(height, u.z0, u.displacement) * local / sea;
-        double ex = ref.directionX(), ez = ref.directionZ();
-        double[] g = new double[2];
-        gusts.sample(ref.speedMps(), t, x * ex + z * ez, g);
-        return new Vec3d(scale * (g[0] * ex - g[1] * ez), 0, scale * (g[0] * ez + g[1] * ex));
+        Vec3d base = Vec3d.ZERO;
+        if (ref.speedMps() != 0) {
+            Upwind u = upwind(level, x, z, ref.directionRadians());
+            double height = y - u.ground, local = speed(level, ref, x, y, z);
+            WindGusts gusts = GUSTS.computeIfAbsent(level.dimension(), key -> new WindGusts(key.location().hashCode() * 31L + 7));
+            double sea = gusts.deviations(ref.speedMps())[0];
+            if (sea > 0 && local > 0) {
+                double scale = SurfaceWind.intensity(height, u.z0, u.displacement) * local / sea;
+                double ex = ref.directionX(), ez = ref.directionZ();
+                double[] g = new double[2];
+                gusts.sample(ref.speedMps(), t, x * ex + z * ez, g);
+                base = new Vec3d(scale * (g[0] * ex - g[1] * ez), 0, scale * (g[0] * ez + g[1] * ex));
+            }
+        }
+        if (WorldStorms.field(level).isEmpty()) { return base; }
+        var storm = WorldStorms.sample(level, x, y, z, t, WorldAir.CLEAR_M);
+        if (storm.turbulenceSigmaMps() <= 0.05) { return base; }
+        var turb = dev.mcmod.aerocore.api.weather.AtmosphericTurbulence.sample(
+                level.dimension().location().hashCode() * 17L + 3L, x, y, z, t,
+                Math.max(3.0, y - level.getSeaLevel()), ref.speedMps() + storm.windDeltaMps().length(), storm.turbulenceSigmaMps());
+        return base.add(new Vec3d(turb.velocityMps().x(), 0, turb.velocityMps().z()));
     }
 
     /**
@@ -191,7 +203,17 @@ public final class WorldWind {
             double local = speed(level, ref, x, y, z);
             w += dev.mcmod.aerocore.api.FlightAtmosphere.ridgeLift(local, u.slope, height, u.halfLength > 0 ? u.halfLength : LIFT_LENGTH);
         }
-        return w + thermal(level, ref, x, height, z, t);
+        w += thermal(level, ref, x, height, z, t);
+        if (!WorldStorms.field(level).isEmpty()) {
+            var storm = WorldStorms.sample(level, x, y, z, t, WorldAir.CLEAR_M);
+            if (storm.intensity() > 1e-4) {
+                var turb = dev.mcmod.aerocore.api.weather.AtmosphericTurbulence.sample(
+                        level.dimension().location().hashCode() * 17L + 3L, x, y, z, t,
+                        Math.max(3.0, height), ref.speedMps() + storm.windDeltaMps().length(), storm.turbulenceSigmaMps());
+                w += storm.verticalDeltaMps() + turb.velocityMps().y();
+            }
+        }
+        return w;
     }
 
     /** Thermals at a point at a height above the ground, m/s (see the class notes). */

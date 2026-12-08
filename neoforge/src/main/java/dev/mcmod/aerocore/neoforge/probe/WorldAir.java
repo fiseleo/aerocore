@@ -6,6 +6,8 @@ import dev.mcmod.aerocore.api.SurfaceWind;
 import dev.mcmod.aerocore.api.Thermodynamics;
 import dev.mcmod.aerocore.api.Vec3d;
 import dev.mcmod.aerocore.api.WindGusts;
+import dev.mcmod.aerocore.api.weather.AtmosphericTurbulence;
+import dev.mcmod.aerocore.api.weather.StormCell;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 
@@ -54,10 +56,22 @@ public final class WorldAir {
             gust = WorldWind.gust(level, x, y, z, t);
             vertical = WorldWind.vertical(level, x, y, z, t);
         }
+        double baseVis = visibilityM(level);
+        StormCell.Sample storm = WorldStorms.sample(level, x, y, z, t, baseVis);
+        // Sea-region branch didn't pass through WorldWind, so add storm winds only for that branch (avoid double-counting).
+        if (region != null && !region.wind().calm() && storm.intensity() > 1e-4) {
+            mean = mean.add(storm.windDeltaMps());
+            double agl = Math.max(3.0, y - region.stillWaterY());
+            var turb = AtmosphericTurbulence.sample(level.dimension().location().hashCode() * 17L + 3L,
+                    x, y, z, t, agl, mean.length(), storm.turbulenceSigmaMps());
+            gust = gust.add(new Vec3d(turb.velocityMps().x(), 0, turb.velocityMps().z()));
+            vertical += storm.verticalDeltaMps() + turb.velocityMps().y();
+        }
         double altitude = y - level.getSeaLevel();
         Atmosphere.Sample isa = Atmosphere.atAltitude(Math.clamp(altitude, -500, 20_000), Vec3d.ZERO);
-        double density = Thermodynamics.dryAir(isa.temperatureKelvin(), isa.pressurePa(), Vec3d.ZERO).fluid().densityKgPerM3();
-        return new Air(mean, gust, vertical, altitude, isa.temperatureKelvin(), isa.pressurePa(), density, visibilityM(level));
+        double pressure = Math.max(1.0, isa.pressurePa() - storm.pressureDropPa());
+        double density = Thermodynamics.dryAir(isa.temperatureKelvin(), pressure, Vec3d.ZERO).fluid().densityKgPerM3();
+        return new Air(mean, gust, vertical, altitude, isa.temperatureKelvin(), pressure, density, storm.visibilityM());
     }
 
     /** The step a peak gust is sampled at (s). */
@@ -92,6 +106,13 @@ public final class WorldAir {
 
     /** Visibility now (m). */
     public static double visibilityM(Level level) { return visibilityM(level, 1f); }
+
+    /** Local optical visibility at {@code (x, y, z)} combining vanilla weather and any moving fog bank / storm cell (m). */
+    public static double visibilityAt(Level level, double x, double y, double z, float partialTick) {
+        double base = visibilityM(level, partialTick);
+        double t = (level.getGameTime() + partialTick) * dev.mcmod.aerocore.neoforge.MinecraftUnits.TICK_SECONDS;
+        return WorldStorms.sample(level, x, y, z, t, base).visibilityM();
+    }
 
     /** Visibility at a partial tick (m): interpolated in the logarithm between clear, rain and thunder. */
     public static double visibilityM(Level level, float partialTick) {

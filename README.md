@@ -16,8 +16,9 @@ AeroCore is a library, but it changes a few things you will see even on its own:
 - **The sea moves.** Open water at sea level gets real waves (irregular, second-order seas grown by the wind, refracted
   and breaking on coasts), wakes behind boats, foam and spray. The water blocks stay as they are; the surface is drawn
   by AeroCore and every entity floats on it.
-- **Wind and sky.** A world-wide wind that follows the weather, the terrain and the trees; a physical sky; clouds and
-  rain that drift with the wind.
+- **Wind, storms and space sky.** Moving storm cells (squalls, supercells, dense fog banks, gales) with crosswind,
+  wind shear, Dryden turbulence, storm-coupled sea swell, wind-slanted rain, delayed thunder, Nexrad reflectivity grids,
+  and a physical sky extending smoothly to a 120 km thermosphere and configurable Kármán line.
 - **Vanilla boats** are rowed with real physics (mass, buoyancy, oar strokes) and ride the waves.
 - **Sound** for the vehicles of mods built on it is synthesized as they run: there are no sound files.
 
