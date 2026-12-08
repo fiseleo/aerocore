@@ -29,6 +29,14 @@ Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's val
   once per vehicle, part and look from the part's mesh as the mod changes it (finishes, colours, dents, quads left out),
   with a seed of the vehicle's and the part's. Until that bake is done the part is drawn as built. Nothing changes for
   a vehicle mod that registers none.
+- **The demonstrators redrawn** (`client.DemoFittings`; the test hull, planing boat, platform and probe): hulls lofted
+  through rings that keep the sheer corners (a plain fan of rays cut them by centimetres), normals smoothed across the
+  bilges, rubbing strakes and cleats; propellers of lofted blades (the B-series' widest chord 2.073·(Ae/A0)·D/Z, each
+  section at its pitch angle, thinning and skewed towards the tip) on a hub with a spinner, four blades on the planing
+  boat as its B4-70; NACA 0012 rudders on their stocks with tillers, hung from brackets; the shafts out of the stern post
+  or under the transom on a strut; the platform's deck chamfered with a toe rail, its floats smooth with fender bands and
+  collars where they pass through the deck, its propeller in a pod on a strut; the probe at twice the resolution. Built
+  once instead of boxes each frame. Physics unchanged.
 
 ## 0.45.0: M1–M7 — exotic piston layouts, n-turbo forced induction, dynamic storms, VFX, tethers & aerospace
 

@@ -22,7 +22,7 @@ import org.joml.Quaternionf;
 @EventBusSubscriber(modid = AeroCore.MOD_ID, bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
 public final class ProbeRenderer extends EntityRenderer<PhysicsProbe> {
     private static final ResourceLocation TEXTURE = ResourceLocation.withDefaultNamespace("textures/block/white_concrete.png");
-    private static final int LATITUDES = 12, LONGITUDES = 24;
+    private static final int LATITUDES = 18, LONGITUDES = 36;
 
     public ProbeRenderer(EntityRendererProvider.Context context) {
         super(context);
@@ -44,7 +44,7 @@ public final class ProbeRenderer extends EntityRenderer<PhysicsProbe> {
         boolean heavy = probe.massKg() > 998.2 * 4.0 / 3 * Math.PI * Math.pow(PhysicsProbe.RADIUS_M, 3);
         for (int latitude = 0; latitude < LATITUDES; latitude++) {
             double a = Math.PI * latitude / LATITUDES, b = Math.PI * (latitude + 1) / LATITUDES;
-            boolean stripe = latitude == LATITUDES / 2 || latitude == 2;
+            boolean stripe = latitude == LATITUDES / 2 || latitude == 3;
             for (int longitude = 0; longitude < LONGITUDES; longitude++) {
                 // A dark meridian quarter makes rotation about the vertical axis visible too.
                 boolean meridian = !stripe && longitude < LONGITUDES / 8;

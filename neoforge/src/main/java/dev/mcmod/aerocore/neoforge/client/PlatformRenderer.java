@@ -2,7 +2,6 @@ package dev.mcmod.aerocore.neoforge.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.math.Axis;
 import dev.mcmod.aerocore.api.*;
 import dev.mcmod.aerocore.neoforge.AeroCore;
 import dev.mcmod.aerocore.neoforge.probe.FloatingPlatform;
@@ -20,11 +19,15 @@ import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
-/** Rotating deck, four distinct floats, ballast and direction marks, all generated geometry. */
+/**
+ * Deck, four distinct floats with fender bands and deck collars, a podded propeller on a strut, ballast and
+ * direction marks; all generated geometry (0.46: the deck, floats and propeller from the mesh tools, built once).
+ */
 @EventBusSubscriber(modid=AeroCore.MOD_ID,bus=EventBusSubscriber.Bus.MOD,value=Dist.CLIENT)
 public final class PlatformRenderer extends EntityRenderer<FloatingPlatform> {
     private static final ResourceLocation TEXTURE=ResourceLocation.withDefaultNamespace("textures/block/white_concrete.png");
     private static final int[] COLORS={0xffda6262,0xffffad4d,0xff518ee0,0xff48c7ca};
+    private static PartMesh frame,rotor;
     public PlatformRenderer(EntityRendererProvider.Context context) {super(context);shadowRadius=1.3f;}
     @SubscribeEvent public static void register(EntityRenderersEvent.RegisterRenderers event) {
         event.registerEntityRenderer(ProbeEntities.FLOATING_PLATFORM.get(),PlatformRenderer::new);
@@ -36,15 +39,11 @@ public final class PlatformRenderer extends EntityRenderer<FloatingPlatform> {
         Vec3d ballast=platform.ballastLocal(),com=TestPlatform.properties(ballast).centerOfMassLocal();
         stack.translate(-com.x(),-com.y(),-com.z());
         VertexConsumer out=buffers.getBuffer(RenderType.entitySolid(TEXTURE));
-        box(out,stack,-1.2,0.05,-1.2,1.2,0.25,1.2,0xff647582,light);
+        build();
+        frame.emit(out,stack,light);
         // Red +X and blue +Z strips make model-local ballast coordinates visible.
         box(out,stack,0,0.251,-0.035,1.05,0.267,0.035,0xffec6666,light);
         box(out,stack,-0.035,0.251,0,0.035,0.267,1.05,0xff72b4ff,light);
-        for(int i=0;i<TestPlatform.FLOATS.size();i++) {
-            BuoyantSphere f=TestPlatform.FLOATS.get(i);
-            stack.pushPose();stack.translate(f.offset().x(),f.offset().y(),f.offset().z());
-            sphere(out,stack,f.radiusM(),COLORS[i],light);stack.popPose();
-        }
         Vec3d start=new Vec3d(0,0.15,0),direction=ballast.subtract(start);
         if(direction.length()>1e-6) {
             stack.pushPose();stack.translate(start.x(),start.y(),start.z());
@@ -58,36 +57,43 @@ public final class PlatformRenderer extends EntityRenderer<FloatingPlatform> {
         box(out,stack,com.x()-0.045,com.y()-0.045,com.z()-0.045,com.x()+0.045,com.y()+0.045,com.z()+0.045,0xffff38d1,light);
         stack.popPose();super.render(platform,yaw,partialTick,stack,buffers,light);
     }
-    /** Strut, hub and three pitched blades turning about local +X. Visual rotation follows the synced rev/s. */
+    /** The rotor turning about local +X at the synced rev/s. */
     private static void propeller(VertexConsumer out,PoseStack stack,FloatingPlatform platform,float partialTick,int light) {
+        double turns=(platform.tickCount+partialTick)*0.05*platform.propellerRps();
+        DemoFittings.emitTurning(rotor,out,stack,TestPlatform.PROPELLER.positionLocal(),(float)(2*Math.PI*(turns-Math.floor(turns))),light);
+    }
+    /** Built once: the deck with its edge band, the floats, their collars where they pass through the deck, the propeller's strut, arm and pod. */
+    private static synchronized void build() {
+        if(frame!=null) {return;}
+        PartMesh m=new PartMesh();
+        m.chamferedBox(new Vec3d(-1.2,0.05,-1.2),new Vec3d(1.2,0.25,1.2),0.025,0xff647582);
+        // a raised toe rail round the deck edge
+        for(int side=-1;side<=1;side+=2) {
+            m.chamferedBox(new Vec3d(-1.2,0.25,side*1.2-0.025),new Vec3d(1.2,0.29,side*1.2+0.025),0.008,0xff4e5b66);
+            m.chamferedBox(new Vec3d(side*1.2-0.025,0.25,-1.175),new Vec3d(side*1.2+0.025,0.29,1.175),0.008,0xff4e5b66);
+        }
+        for(int i=0;i<TestPlatform.FLOATS.size();i++) {
+            BuoyantSphere f=TestPlatform.FLOATS.get(i);
+            Vec3d c=f.offset();
+            double r=f.radiusM();
+            int n=16;
+            double[] along=new double[n+1],radius=new double[n+1];
+            for(int j=0;j<=n;j++) {double a=Math.PI*j/n;along[j]=0.5*(1-Math.cos(a));radius[j]=r*Math.sin(a);}
+            m.lathe(c.add(new Vec3d(0,-r,0)),c.add(new Vec3d(0,r,0)),along,radius,null,28,COLORS[i],false);
+            // a white fender band round the waist, a collar where the float passes up through the deck
+            m.lathe(c.add(new Vec3d(0,-0.07,0)),c.add(new Vec3d(0,0.07,0)),new double[]{0,0,1,1},new double[]{0,r+0.01,r+0.01,0},null,28,0xffeeeeee,true);
+            double y=0.25-c.y(),at=Math.sqrt(Math.max(0,r*r-y*y));
+            m.torus(c.add(new Vec3d(0,y,0)),Vec3d.Y,at+0.012,0.018,28,8,0xff4e5b66);
+        }
         Propeller p=TestPlatform.PROPELLER;
         Vec3d hub=p.positionLocal();
-        box(out,stack,hub.x()-0.02,hub.y(),-0.02,hub.x()+0.02,0.07,0.02,0xff8a8f96,light);
-        box(out,stack,hub.x()-0.02,0.03,-0.02,-1.18,0.07,0.02,0xff8a8f96,light);
-        box(out,stack,hub.x()-0.04,hub.y()-0.035,-0.035,hub.x()+0.04,hub.y()+0.035,0.035,0xff8a8f96,light);
-        double turns=(platform.tickCount+partialTick)*0.05*platform.propellerRps();
-        float angle=(float)(2*Math.PI*(turns-Math.floor(turns)));
-        double radius=p.diameterM()/2;
-        for(int blade=0;blade<3;blade++) {
-            stack.pushPose();
-            stack.translate(hub.x(),hub.y(),hub.z());
-            stack.mulPose(Axis.XP.rotation(angle+blade*(float)(2*Math.PI/3)));
-            stack.mulPose(Axis.YP.rotationDegrees(35));
-            box(out,stack,-0.006,0.03,-0.03,0.006,radius,0.03,0xffc8913a,light);
-            stack.popPose();
-        }
-    }
-    private static void sphere(VertexConsumer out,PoseStack stack,double radius,int color,int light) {
-        for(int lat=0;lat<12;lat++) for(int lon=0;lon<20;lon++) {
-            double a=Math.PI*lat/12,b=Math.PI*(lat+1)/12,c=2*Math.PI*lon/20,d=2*Math.PI*(lon+1)/20;
-            int band=lat==5 || lat==6?0xffeeeeee:color;
-            sphereVertex(out,stack,a,c,radius,band,light);sphereVertex(out,stack,a,d,radius,band,light);
-            sphereVertex(out,stack,b,d,radius,band,light);sphereVertex(out,stack,b,c,radius,band,light);
-        }
-    }
-    private static void sphereVertex(VertexConsumer out,PoseStack stack,double theta,double phi,double radius,int color,int light) {
-        float x=(float)(Math.sin(theta)*Math.cos(phi)),y=(float)Math.cos(theta),z=(float)(Math.sin(theta)*Math.sin(phi));
-        vertex(out,stack,x*radius,y*radius,z*radius,(float)(phi/(2*Math.PI)),(float)(theta/Math.PI),x,y,z,color,light);
+        m.chamferedBox(new Vec3d(hub.x()-0.035,hub.y()+0.02,-0.011),new Vec3d(hub.x()+0.035,0.09,0.011),0.004,0xff8a8f96);
+        m.chamferedBox(new Vec3d(hub.x()-0.04,0.05,-0.028),new Vec3d(-1.15,0.1,0.028),0.006,0xff8a8f96);
+        // the pod with the motor, ahead of the rotor
+        m.lathe(hub.add(new Vec3d(0.03,0,0)),hub.add(new Vec3d(0.2,0,0)),new double[]{0,0,0.1,0.75,0.9,1},
+                new double[]{0,0.034,0.038,0.038,0.03,0},null,20,0xff8a8f96,false);
+        rotor=DemoFittings.rotor(p.diameterM(),3,1.0,0.65,0xffc8913a);
+        frame=m;
     }
     private static void box(VertexConsumer out,PoseStack s,double x0,double y0,double z0,double x1,double y1,double z1,int color,int light) {
         double[][] v={{x0,y0,z0},{x1,y0,z0},{x1,y1,z0},{x0,y1,z0},{x0,y0,z1},{x1,y0,z1},{x1,y1,z1},{x0,y1,z1}};
