@@ -217,4 +217,53 @@ public final class MeshOps {
         }
         return out;
     }
+
+    /**
+     * 0.46: dents (a wreck, a beaten panel): a number of round dents, each a Gaussian of a radius and depth, centred on
+     * points of the surface picked by a seed; every corner moves toward the middle of the mesh's bounds by the sum of
+     * the dents there. The move depends on the position only, so corners shared by neighbouring quads stay together
+     * (a closed surface stays closed); normals are then recomputed (smoothed below a 40 degree crease). The same seed
+     * gives the same dents. Quads tagged with a stand-in are left as they are.
+     */
+    public static Mesh dent(MeshBuilder<?> mesh, long seed, int count, double depthM, double radiusM) {
+        List<MeshBuilder.Quad> quads = mesh.quads();
+        if (quads.isEmpty() || count <= 0 || !(depthM > 0) || !(radiusM > 0)) { return Mesh.of(mesh); }
+        Vec3d[] bounds = MeshBuilder.bounds(quads);
+        Vec3d middle = bounds[0].add(bounds[1]).scale(0.5);
+        java.util.SplittableRandom random = new java.util.SplittableRandom(seed);
+        Vec3d[] centres = new Vec3d[count];
+        double[] depth = new double[count];
+        for (int k = 0; k < count; k++) {
+            MeshBuilder.Quad q = quads.get(random.nextInt(quads.size()));
+            double s = random.nextDouble(), t = random.nextDouble();
+            Vec3d ab = q.a().add(q.b().subtract(q.a()).scale(s)), dc = q.d().add(q.c().subtract(q.d()).scale(s));
+            centres[k] = ab.add(dc.subtract(ab).scale(t));
+            depth[k] = depthM * (0.5 + random.nextDouble());
+        }
+        double inv = 1 / (2 * radiusM * radiusM), reach = 9 * radiusM * radiusM;
+        Map<Point, Vec3d> moved = new HashMap<>();
+        Mesh dented = new Mesh();
+        dented.lamps().addAll(mesh.lamps());
+        for (MeshBuilder.Quad q : quads) {
+            if (q.has(MeshBuilder.STAND_IN)) { dented.quads().add(q); continue; }
+            Vec3d[] p = new Vec3d[4];
+            for (int c = 0; c < 4; c++) {
+                Vec3d corner = q.corner(c);
+                p[c] = moved.computeIfAbsent(key(corner), k -> {
+                    double sum = 0;
+                    for (int i = 0; i < centres.length; i++) {
+                        double d2 = corner.subtract(centres[i]).lengthSquared();
+                        if (d2 < reach) { sum += depth[i] * Math.exp(-d2 * inv); }
+                    }
+                    Vec3d in = middle.subtract(corner);
+                    double l = in.length();
+                    return sum < 1e-9 || l < 1e-9 ? corner : corner.add(in.scale(Math.min(sum, 0.5 * l) / l));
+                });
+            }
+            MeshBuilder.Quad moved4 = new MeshBuilder.Quad(p[0], p[1], p[2], p[3], q.color(), q.normal(), null, q.colors(), q.uv(), q.finish(), q.tags());
+            Vec3d n = faceNormal(moved4);
+            dented.quads().add(n == Vec3d.ZERO ? moved4 : new MeshBuilder.Quad(p[0], p[1], p[2], p[3], q.color(), n, null, q.colors(), q.uv(), q.finish(), q.tags()));
+        }
+        return smooth(dented, 40);
+    }
 }

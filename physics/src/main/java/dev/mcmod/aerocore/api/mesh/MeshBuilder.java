@@ -124,6 +124,14 @@ public abstract class MeshBuilder<M extends MeshBuilder<M>> {
     private final List<Lamp> lamps = new ArrayList<>();
     private Finish finish;
     private int tags;
+    /** 0.46: the shapes drawn, while Clearance records (null otherwise). */
+    private final List<Clearance.Shape> shapes = Clearance.recording() ? new ArrayList<>() : null;
+
+    /** 0.46: what this mesh drew as shapes for Clearance (empty unless built while it recorded). */
+    public List<Clearance.Shape> shapes() { return shapes == null ? List.of() : shapes; }
+
+    /** Whether what is drawn now is recorded (recording, and not hidden: interior, decal, stand-in). */
+    private boolean records() { return shapes != null && (tags & (INTERIOR | DECAL | STAND_IN)) == 0; }
 
     /** A new empty mesh of this kind (for {@link #clipped} and parts built apart and moved in). */
     protected abstract M create();
@@ -226,8 +234,11 @@ public abstract class MeshBuilder<M extends MeshBuilder<M>> {
             Vec3d a = v[faces[f][0]], b = v[faces[f][1]], c = v[faces[f][2]], d = v[faces[f][3]];
             put(a, b, c, d, color, normals[f], null, null, planar(normals[f], a, b, c, d));
         }
+        if (records()) { shapes.add(new Clearance.Box(lo.add(hi).scale(0.5), abs(hi.subtract(lo).scale(0.5)), Orientation.IDENTITY, Clearance.caller())); }
         return self();
     }
+
+    private static Vec3d abs(Vec3d v) { return new Vec3d(Math.abs(v.x()), Math.abs(v.y()), Math.abs(v.z())); }
 
     /** A box of half-sizes about a centre, turned by a rotation. */
     public M box(Vec3d centre, Vec3d half, Orientation rotation, int color) {
@@ -269,6 +280,14 @@ public abstract class MeshBuilder<M extends MeshBuilder<M>> {
                 Vec3d face = unit(ns[0].add(ns[1]).add(ns[2]).add(ns[3]));
                 put(a, b, c, d, color, face, ns, null, planar(faceNormal, a, b, c, d));
             }
+        }
+        if (records()) {
+            // 0.46: three slabs, the box less its rounding along each axis in turn (as one box its rounded edges counted
+            // as square, and what is wrapped round them, a strap or a cable, as running inside)
+            Vec3d c = lo.add(hi).scale(0.5), h = abs(hi.subtract(lo).scale(0.5));
+            shapes.add(new Clearance.Box(c, new Vec3d(h.x(), h.y() - r, h.z() - r), Orientation.IDENTITY, Clearance.caller()));
+            shapes.add(new Clearance.Box(c, new Vec3d(h.x() - r, h.y(), h.z() - r), Orientation.IDENTITY, Clearance.caller()));
+            shapes.add(new Clearance.Box(c, new Vec3d(h.x() - r, h.y() - r, h.z()), Orientation.IDENTITY, Clearance.caller()));
         }
         return self();
     }
@@ -405,6 +424,15 @@ public abstract class MeshBuilder<M extends MeshBuilder<M>> {
                 put(s0, s1, e1, e0, c0, face, new Vec3d[]{ns0, ns1, ne1, ne0}, new int[]{c0, c0, c1, c1}, new float[]{us0, v0, us1, v0, ue1, v1, ue0, v1});
             }
         }
+        if (records()) {
+            List<Vec3d> line = new ArrayList<>(m);
+            double[] rs = new double[m];
+            double big = 0;
+            for (int i = 0; i < m; i++) { line.add(from.add(u.scale(along[i] * length))); rs[i] = Math.max(0, radius[i]); big = Math.max(big, rs[i]); }
+            // a long slender one (a straight pipe drawn as a cylinder) counts as a pipe; a short one is a pin or a bolt
+            boolean slender = length > 6 * big && big > 0 && length > 0.06;
+            shapes.add(new Clearance.Tube(slender ? Clearance.Kind.PIPE : Clearance.Kind.ROD, line, rs, false, Clearance.caller()));
+        }
         return self();
     }
 
@@ -481,6 +509,11 @@ public abstract class MeshBuilder<M extends MeshBuilder<M>> {
                     else { put(centre, v0, v1, v1, c, out, null, null, new float[]{0, 0, x0, y0, x1, y1, x1, y1}); }
                 }
             }
+        }
+        if (records()) {
+            double[] rs = new double[m];
+            for (int i = 0; i < m; i++) { rs[i] = radii == null ? radius : radii[i]; }
+            shapes.add(new Clearance.Tube(Clearance.Kind.PIPE, List.copyOf(path), rs, loop, Clearance.caller()));
         }
         return self();
     }
@@ -563,6 +596,27 @@ public abstract class MeshBuilder<M extends MeshBuilder<M>> {
         }
         Vec3d c0 = origin.add(uAxis.scale(cu)).add(vAxis.scale(cv)), c1 = c0.add(depth);
         float fu = (float) cu, fv = (float) cv;
+        // the caps: a fan from the centre where the whole outline can be seen from it, else (0.46) its triangles
+        boolean fan = true;
+        for (int i = 0; i < m && fan; i++) {
+            double[] a = outline[i], b = outline[(i + 1) % m];
+            fan = Math.signum(area) * ((a[0] - cu) * (b[1] - cv) - (b[0] - cu) * (a[1] - cv)) > 0;
+        }
+        if (!fan) {
+            for (int[] t : triangulate(outline)) {
+                int a = t[0], b = t[1], c = t[2];
+                float[] uvAbc = {(float) outline[a][0], (float) outline[a][1], (float) outline[b][0], (float) outline[b][1], (float) outline[c][0], (float) outline[c][1], (float) outline[c][0], (float) outline[c][1]};
+                float[] uvAcb = {(float) outline[a][0], (float) outline[a][1], (float) outline[c][0], (float) outline[c][1], (float) outline[b][0], (float) outline[b][1], (float) outline[b][0], (float) outline[b][1]};
+                if (sign > 0) {
+                    put(bottom[a], bottom[c], bottom[b], bottom[b], color, along.scale(-1), null, null, uvAcb);
+                    put(top[a], top[b], top[c], top[c], color, along, null, null, uvAbc);
+                } else {
+                    put(bottom[a], bottom[b], bottom[c], bottom[c], color, along.scale(-1), null, null, uvAbc);
+                    put(top[a], top[c], top[b], top[b], color, along, null, null, uvAcb);
+                }
+            }
+            return self();
+        }
         for (int i = 0; i < m; i++) {
             int j = (i + 1) % m;
             float ui = (float) outline[i][0], vi = (float) outline[i][1], uj = (float) outline[j][0], vj = (float) outline[j][1];
@@ -575,6 +629,289 @@ public abstract class MeshBuilder<M extends MeshBuilder<M>> {
             }
         }
         return self();
+    }
+
+    // ---------------------------------------------------------------- 0.46: chamfers, polygons, rings, sweeps, lofts
+
+    /**
+     * 0.46: an axis-aligned box between two corners with its twelve edges cut at 45 degrees (a machined block, a
+     * casting, a cabinet whose edges catch the light): six inset faces, twelve bevel strips and eight corner triangles,
+     * flat normals. The chamfer is held below half the smallest side; zero is a plain box.
+     */
+    public M chamferedBox(Vec3d lo, Vec3d hi, double chamfer, int color) {
+        double c = Math.min(chamfer, 0.499 * Math.min(hi.x() - lo.x(), Math.min(hi.y() - lo.y(), hi.z() - lo.z())));
+        if (!(c > 1e-9)) { return box(lo, hi, color); }
+        // each corner (i, j, k: 0 low, 1 high) cut into three points: on its x face, its y face, its z face
+        Vec3d[][][][] v = new Vec3d[2][2][2][3];
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) for (int k = 0; k < 2; k++) {
+            double x = i == 0 ? lo.x() : hi.x(), y = j == 0 ? lo.y() : hi.y(), z = k == 0 ? lo.z() : hi.z();
+            double xi = i == 0 ? x + c : x - c, yi = j == 0 ? y + c : y - c, zi = k == 0 ? z + c : z - c;
+            v[i][j][k][0] = new Vec3d(x, yi, zi);
+            v[i][j][k][1] = new Vec3d(xi, y, zi);
+            v[i][j][k][2] = new Vec3d(xi, yi, z);
+        }
+        for (int s = 0; s < 2; s++) {
+            int sign = s == 0 ? -1 : 1;
+            polygon(new Vec3d[]{v[s][0][0][0], v[s][1][0][0], v[s][1][1][0], v[s][0][1][0]}, axisVector(0, sign), color);
+            polygon(new Vec3d[]{v[0][s][0][1], v[1][s][0][1], v[1][s][1][1], v[0][s][1][1]}, axisVector(1, sign), color);
+            polygon(new Vec3d[]{v[0][0][s][2], v[1][0][s][2], v[1][1][s][2], v[0][1][s][2]}, axisVector(2, sign), color);
+        }
+        for (int s = 0; s < 2; s++) for (int t = 0; t < 2; t++) {
+            double a = s == 0 ? -1 : 1, b = t == 0 ? -1 : 1;
+            polygon(new Vec3d[]{v[s][t][0][0], v[s][t][1][0], v[s][t][1][1], v[s][t][0][1]}, unit(new Vec3d(a, b, 0)), color);
+            polygon(new Vec3d[]{v[s][0][t][0], v[s][1][t][0], v[s][1][t][2], v[s][0][t][2]}, unit(new Vec3d(a, 0, b)), color);
+            polygon(new Vec3d[]{v[0][s][t][1], v[1][s][t][1], v[1][s][t][2], v[0][s][t][2]}, unit(new Vec3d(0, a, b)), color);
+        }
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) for (int k = 0; k < 2; k++) {
+            polygon(new Vec3d[]{v[i][j][k][0], v[i][j][k][1], v[i][j][k][2]}, unit(new Vec3d(i == 0 ? -1 : 1, j == 0 ? -1 : 1, k == 0 ? -1 : 1)), color);
+        }
+        if (records()) { shapes.add(new Clearance.Box(lo.add(hi).scale(0.5), abs(hi.subtract(lo).scale(0.5)), Orientation.IDENTITY, Clearance.caller())); }
+        return self();
+    }
+
+    /**
+     * 0.46: a flat convex polygon (a nut's face, a gusset, a cap), wound to face a given outward direction whichever
+     * way its points go; fanned into quads from the first point (a triangle at the end of an odd count), flat normal.
+     */
+    public M polygon(Vec3d[] points, Vec3d outward, int color) {
+        int n = points.length;
+        if (n < 3) { return self(); }
+        Vec3d newell = Vec3d.ZERO;
+        for (int i = 0; i < n; i++) { newell = newell.add(points[i].cross(points[(i + 1) % n])); }
+        Vec3d[] p = points;
+        if (newell.dot(outward) < 0) { p = new Vec3d[n]; for (int i = 0; i < n; i++) { p[i] = points[(n - i) % n]; } }
+        Vec3d normal = newell.lengthSquared() < 1e-24 ? unit(outward) : unit(newell.dot(outward) < 0 ? newell.scale(-1) : newell);
+        for (int i = 1; i + 1 < n; i += 2) {
+            Vec3d a = p[0], b = p[i], c = p[i + 1], d = i + 2 < n ? p[i + 2] : p[i + 1];
+            put(a, b, c, d, color, normal, null, null, planar(normal, a, b, c, d));
+        }
+        return self();
+    }
+
+    /** 0.46: a ring (an O-ring, a flange lip, a tyre bead, a handwheel rim) about an axis: a closed tube round a circle. */
+    public M torus(Vec3d centre, Vec3d axis, double majorRadius, double minorRadius, int around, int sides, int color) {
+        return tube(circle(centre, axis, majorRadius, Math.max(3, around)), minorRadius, null, color, null, sides, true);
+    }
+
+    /**
+     * 0.46: a cross-section swept along a path (a rail, a beam, a gasket, a trim strip, a handrail): profile points
+     * (u, v) in metres in the plane square to the path, v starting along the up direction (projected off the path's
+     * first tangent) and carried along without twisting. Bends are mitred (the section is stretched across a bend so
+     * walls keep their thickness). Smooth normals are averaged across profile corners turning less than 50 degrees
+     * (round profiles), sharper corners stay crisp. Ends are capped (ear-clipped, any simple profile) unless the path
+     * is a loop. Texture u runs round the profile, v along the path.
+     */
+    public M sweep(double[][] profile, List<Vec3d> path, Vec3d up, int color, boolean smooth, boolean loop, boolean capEnds) {
+        int m = path.size(), n = profile.length;
+        if (m < 2 || n < 3) { return self(); }
+        Vec3d[] tangent = new Vec3d[m];
+        double[] stretch = new double[m];
+        Vec3d[] bend = new Vec3d[m];
+        for (int i = 0; i < m; i++) {
+            boolean first = i == 0 && !loop, last = i == m - 1 && !loop;
+            Vec3d in = first ? null : unit(path.get(i).subtract(path.get((i - 1 + m) % m)));
+            Vec3d out = last ? null : unit(path.get((i + 1) % m).subtract(path.get(i)));
+            if (in == null) { tangent[i] = out; } else if (out == null) { tangent[i] = in; } else { tangent[i] = unit(in.add(out)); }
+            stretch[i] = 1;
+            bend[i] = null;
+            if (in != null && out != null) {
+                double cosHalf = tangent[i].dot(in);
+                Vec3d b = out.subtract(in);
+                if (cosHalf > 0.2 && b.lengthSquared() > 1e-18) { stretch[i] = 1 / cosHalf; bend[i] = unit(b); }
+            }
+        }
+        Vec3d[] u = new Vec3d[m], v = new Vec3d[m];
+        Vec3d v0 = up.subtract(tangent[0].scale(up.dot(tangent[0])));
+        v[0] = v0.lengthSquared() < 1e-12 ? perpendiculars(tangent[0])[0] : v0.normalized();
+        for (int i = 1; i < m; i++) {
+            Vec3d carried = v[i - 1].subtract(tangent[i].scale(v[i - 1].dot(tangent[i])));
+            v[i] = carried.lengthSquared() < 1e-12 ? perpendiculars(tangent[i])[0] : carried.normalized();
+        }
+        for (int i = 0; i < m; i++) { u[i] = v[i].cross(tangent[i]); }
+        double area = 0, cu = 0, cv = 0;
+        for (int k = 0; k < n; k++) { double[] a = profile[k], b = profile[(k + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; cu += a[0] / n; cv += a[1] / n; }
+        double orient = area >= 0 ? 1 : -1;
+        // outward 2D normals per edge (k to k + 1) and per corner
+        double[][] edgeN = new double[n][2];
+        double[] perimeter = new double[n + 1];
+        for (int k = 0; k < n; k++) {
+            double[] a = profile[k], b = profile[(k + 1) % n];
+            double dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
+            edgeN[k] = l < 1e-12 ? new double[]{0, 0} : new double[]{orient * dy / l, -orient * dx / l};
+            perimeter[k + 1] = perimeter[k] + l;
+        }
+        double[][] cornerN = new double[n][];
+        double crease = Math.cos(Math.toRadians(50));
+        for (int k = 0; k < n; k++) {
+            double[] a = edgeN[(k - 1 + n) % n], b = edgeN[k];
+            double sx = a[0] + b[0], sy = a[1] + b[1], l = Math.hypot(sx, sy);
+            cornerN[k] = smooth && a[0] * b[0] + a[1] * b[1] > crease && l > 1e-9 ? new double[]{sx / l, sy / l} : null;
+        }
+        Vec3d[][] ring = new Vec3d[m][n];
+        for (int i = 0; i < m; i++) for (int k = 0; k < n; k++) { ring[i][k] = sectionPoint(path.get(i), u[i], v[i], bend[i], stretch[i], profile[k][0], profile[k][1]); }
+        double[] run = new double[m + 1];
+        for (int i = 1; i <= m; i++) { run[i] = run[i - 1] + path.get(i % m).subtract(path.get(i - 1)).length(); }
+        int segments = loop ? m : m - 1;
+        for (int i = 0; i < segments; i++) {
+            int j = (i + 1) % m;
+            float v0f = (float) run[i], v1f = (float) run[i + 1];
+            for (int k = 0; k < n; k++) {
+                int l = (k + 1) % n;
+                Vec3d s0 = ring[i][k], s1 = ring[i][l], e0 = ring[j][k], e1 = ring[j][l];
+                Vec3d out = u[i].add(u[j]).scale(0.5 * edgeN[k][0]).add(v[i].add(v[j]).scale(0.5 * edgeN[k][1]));
+                Vec3d ns0 = sideNormal(u[i], v[i], cornerN[k], edgeN[k]), ns1 = sideNormal(u[i], v[i], cornerN[l], edgeN[k]);
+                Vec3d ne0 = sideNormal(u[j], v[j], cornerN[k], edgeN[k]), ne1 = sideNormal(u[j], v[j], cornerN[l], edgeN[k]);
+                float p0 = (float) perimeter[k], p1 = (float) perimeter[k + 1];
+                Vec3d geometric = e1.subtract(s0).cross(e0.subtract(s1));
+                if (geometric.dot(out) >= 0) {
+                    put(s0, s1, e1, e0, color, unit(out), new Vec3d[]{ns0, ns1, ne1, ne0}, null, new float[]{p0, v0f, p1, v0f, p1, v1f, p0, v1f});
+                } else {
+                    put(s0, e0, e1, s1, color, unit(out), new Vec3d[]{ns0, ne0, ne1, ns1}, null, new float[]{p0, v0f, p0, v1f, p1, v1f, p1, v0f});
+                }
+            }
+        }
+        if (capEnds && !loop) {
+            List<int[]> triangles = triangulate(profile);
+            for (int end = 0; end < 2; end++) {
+                int i = end == 0 ? 0 : m - 1;
+                Vec3d outward = end == 0 ? tangent[i].scale(-1) : tangent[i];
+                for (int[] t : triangles) { polygon(new Vec3d[]{ring[i][t[0]], ring[i][t[1]], ring[i][t[2]]}, outward, color); }
+            }
+        }
+        if (records()) {
+            double ex = 0, ey = 0;
+            for (double[] p : profile) { ex = Math.max(ex, Math.abs(p[0])); ey = Math.max(ey, Math.abs(p[1])); }
+            shapes.add(new Clearance.Tube(Clearance.Kind.PIPE, List.copyOf(path), new double[]{Math.min(ex, ey)}, loop, Clearance.caller()));
+        }
+        return self();
+    }
+
+    private static Vec3d sectionPoint(Vec3d centre, Vec3d u, Vec3d v, Vec3d bend, double stretch, double pu, double pv) {
+        Vec3d offset = u.scale(pu).add(v.scale(pv));
+        if (bend != null) { offset = offset.add(bend.scale(offset.dot(bend) * (stretch - 1))); }
+        return centre.add(offset);
+    }
+
+    private static Vec3d sideNormal(Vec3d u, Vec3d v, double[] corner, double[] edge) {
+        double[] n = corner == null ? edge : corner;
+        return unit(u.scale(n[0]).add(v.scale(n[1])));
+    }
+
+    /**
+     * 0.46: a surface through rings of points (a nozzle bell with lobes, a seat cushion, a duct changing from round
+     * to square, a fairing): every ring has the same number of points in matching order, quads run ring to ring.
+     * Closed rings wrap round and are wound to face away from the axis through their centroids; open rings keep the
+     * winding given (a strip). Caps close the first and last closed rings (ear-clipped in their own planes). A crease
+     * angle above zero smooths normals across edges flatter than it.
+     */
+    public M loft(List<Vec3d[]> rings, boolean closedRings, boolean capEnds, int color, double creaseDegrees) {
+        int m = rings.size();
+        if (m < 2) { return self(); }
+        int n = rings.get(0).length;
+        for (Vec3d[] r : rings) { if (r.length != n) { throw new IllegalArgumentException("Every ring needs " + n + " points"); } }
+        if (n < (closedRings ? 3 : 2)) { return self(); }
+        Vec3d[] centre = new Vec3d[m];
+        for (int i = 0; i < m; i++) { Vec3d c = Vec3d.ZERO; for (Vec3d p : rings.get(i)) { c = c.add(p); } centre[i] = c.scale(1.0 / n); }
+        int spans = closedRings ? n : n - 1;
+        boolean reverse = false;
+        if (closedRings) {
+            double s = 0;
+            for (int i = 0; i + 1 < m; i++) for (int k = 0; k < spans; k++) {
+                Vec3d[] a = rings.get(i), b = rings.get(i + 1);
+                int l = (k + 1) % n;
+                Vec3d mid = a[k].add(a[l]).add(b[k]).add(b[l]).scale(0.25);
+                s += b[l].subtract(a[k]).cross(b[k].subtract(a[l])).dot(mid.subtract(centre[i].add(centre[i + 1]).scale(0.5)));
+            }
+            reverse = s < 0;
+        }
+        double[] along = new double[m];
+        for (int i = 1; i < m; i++) { along[i] = along[i - 1] + centre[i].subtract(centre[i - 1]).length(); }
+        MeshBuilder<?> part = sub();
+        for (int i = 0; i + 1 < m; i++) {
+            Vec3d[] a = rings.get(i), b = rings.get(i + 1);
+            double ga = 0, gb = 0;
+            for (int k = 0; k < spans; k++) {
+                int l = (k + 1) % n;
+                double da = a[l].subtract(a[k]).length(), db = b[l].subtract(b[k]).length();
+                float[] uv = {(float) ga, (float) along[i], (float) (ga + da), (float) along[i], (float) (gb + db), (float) along[i + 1], (float) gb, (float) along[i + 1]};
+                Vec3d nrm = unit(b[l].subtract(a[k]).cross(b[k].subtract(a[l])));
+                if (reverse) {
+                    part.put(a[k], b[k], b[l], a[l], color, nrm.scale(-1), null, null, new float[]{uv[0], uv[1], uv[6], uv[7], uv[4], uv[5], uv[2], uv[3]});
+                } else {
+                    part.put(a[k], a[l], b[l], b[k], color, nrm, null, null, uv);
+                }
+                ga += da; gb += db;
+            }
+        }
+        if (capEnds && closedRings) {
+            for (int end = 0; end < 2; end++) {
+                int i = end == 0 ? 0 : m - 1, o = end == 0 ? 1 : m - 2;
+                Vec3d[] r = rings.get(i);
+                Vec3d newell = Vec3d.ZERO;
+                for (int k = 0; k < n; k++) { newell = newell.add(r[k].cross(r[(k + 1) % n])); }
+                Vec3d away = centre[i].subtract(centre[o]);
+                Vec3d axis = unit(newell.dot(away) < 0 ? newell.scale(-1) : newell);
+                Vec3d[] f = perpendiculars(axis);
+                double[][] flat = new double[n][2];
+                for (int k = 0; k < n; k++) { Vec3d d = r[k].subtract(centre[i]); flat[k][0] = d.dot(f[0]); flat[k][1] = d.dot(f[1]); }
+                for (int[] t : triangulate(flat)) { part.polygon(new Vec3d[]{r[t[0]], r[t[1]], r[t[2]]}, axis, color); }
+            }
+        }
+        if (creaseDegrees > 0) {
+            Mesh smoothed = MeshOps.smooth(part, creaseDegrees);
+            for (Quad q : smoothed.quads()) { quads.add(q); }
+        } else {
+            quads.addAll(part.quads());
+        }
+        return self();
+    }
+
+    /**
+     * 0.46: triangles (index triples into the outline) of a simple polygon in either winding, by ear clipping; a
+     * self-crossing outline still comes back with n - 2 triangles (the last convex corners are cut regardless).
+     */
+    public static List<int[]> triangulate(double[][] outline) {
+        int n = outline.length;
+        List<int[]> out = new ArrayList<>();
+        if (n < 3) { return out; }
+        double area = 0;
+        for (int i = 0; i < n; i++) { double[] a = outline[i], b = outline[(i + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
+        double orient = area >= 0 ? 1 : -1;
+        List<Integer> left = new ArrayList<>();
+        for (int i = 0; i < n; i++) { left.add(i); }
+        int guard = 0;
+        while (left.size() > 3 && guard++ < 4 * n * n) {
+            int size = left.size(), cut = -1;
+            for (int s = 0; s < size && cut < 0; s++) {
+                int ia = left.get((s - 1 + size) % size), ib = left.get(s), ic = left.get((s + 1) % size);
+                if (turn(outline[ia], outline[ib], outline[ic]) * orient <= 1e-15) { continue; }
+                boolean empty = true;
+                for (int t = 0; t < size && empty; t++) {
+                    int ip = left.get(t);
+                    if (ip == ia || ip == ib || ip == ic) { continue; }
+                    empty = !inside(outline[ip], outline[ia], outline[ib], outline[ic], orient);
+                }
+                if (empty) { cut = s; }
+            }
+            if (cut < 0) {   // nothing is an ear (self-crossing or degenerate): cut the first convex corner, else the first
+                for (int s = 0; s < size && cut < 0; s++) {
+                    if (turn(outline[left.get((s - 1 + size) % size)], outline[left.get(s)], outline[left.get((s + 1) % size)]) * orient > 0) { cut = s; }
+                }
+                if (cut < 0) { cut = 0; }
+            }
+            out.add(new int[]{left.get((cut - 1 + size) % size), left.get(cut), left.get((cut + 1) % size)});
+            left.remove(cut);
+        }
+        out.add(new int[]{left.get(0), left.get(1), left.get(2)});
+        return out;
+    }
+
+    private static double turn(double[] a, double[] b, double[] c) {
+        return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    }
+
+    private static boolean inside(double[] p, double[] a, double[] b, double[] c, double orient) {
+        return turn(a, b, p) * orient >= 0 && turn(b, c, p) * orient >= 0 && turn(c, a, p) * orient >= 0;
     }
 
     // ---------------------------------------------------------------- hulls
@@ -643,6 +980,7 @@ public abstract class MeshBuilder<M extends MeshBuilder<M>> {
     public M add(MeshBuilder<?> other, Orientation rotation, Vec3d offset) {
         for (Quad q : other.quads) { quads.add(q.moved(rotation, offset)); }
         for (Lamp l : other.lamps) { lamps.add(l.moved(rotation, offset)); }
+        if (shapes != null && other.shapes != null) { for (Clearance.Shape s : other.shapes) { shapes.add(s.moved(rotation, offset)); } }
         return self();
     }
 

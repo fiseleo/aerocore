@@ -3,6 +3,28 @@
 AeroCore's versions, newest first. Before 0.41 AeroCore was not released; the detailed development log (in Traditional
 Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's validation is in [docs](docs).
 
+## 0.46.0: mesh tools for hdfv 0.29's modelling overhaul
+
+- **New shapes in `api.mesh.MeshBuilder`**:
+  - `chamferedBox` (26 quads: inset faces, 45° edge strips, corner triangles) for bevelled hard edges.
+  - `polygon` (any planar outline, convex or not, wound to face a given direction) and `triangulate` (2D ear clipping,
+    either winding).
+  - `torus`; `sweep` (any profile along a path: mitred bends, parallel-transported frame, optional end caps, closed
+    loops) for rolled sections, pipe runs, handrails, cooling tubes and bellows.
+  - `loft(rings, closedRings, capEnds, color, creaseDegrees)`: lofts through equal-sized rings of points.
+- **`MeshOps.dent`**: seeded, repeatable dents for wrecks; only pushes inwards, moves shared corners together so faces
+  stay joined.
+- Tests: `MeshShapesTest` checks every solid is closed, faces out, and matches its volume worked by hand (chamfered box,
+  Pappus torus, mitred bend, frustum).
+- **`api.mesh.Clearance`**: a review tool that finds pipes crossing each other or running through solids in a model.
+  - While `Clearance.record` runs, every `MeshBuilder` also keeps simple shapes: a pipe for each tube and sweep, a rod
+    for each lathe and cylinder (a long slender one counts as a pipe), a box for each box or chamfered box, three slabs
+    for a rounded box. Each remembers the model code that drew it.
+  - `Clearance.check` reports pipes crossing pipes or rods mid-way along both (an overlap reaching an end is a joint),
+    and pipes running through boxes. Solids against solids are not checked. Off by default: nothing is kept outside a
+    recording.
+  - Tests: `ClearanceTest`.
+
 ## 0.45.0: M1–M7 — exotic piston layouts, n-turbo forced induction, dynamic storms, VFX, tethers & aerospace
 
 - **M1 — Exotic piston kinematics, superchargers & `turboCount` (1..12)** (`CrankKinematics`, `TwoStrokeScavenging`,
