@@ -24,6 +24,11 @@ Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's val
     and pipes running through boxes. Solids against solids are not checked. Off by default: nothing is kept outside a
     recording.
   - Tests: `ClearanceTest`.
+- **`client.PartWeathering`**: a vehicle mod's worn or wrecked look of parts (hdfv's wrecks). Registered once; each frame
+  `PartVehicleRenderer` asks it for every part's look (0: as built, the shared bake as before); any other look is baked
+  once per vehicle, part and look from the part's mesh as the mod changes it (finishes, colours, dents, quads left out),
+  with a seed of the vehicle's and the part's. Until that bake is done the part is drawn as built. Nothing changes for
+  a vehicle mod that registers none.
 
 ## 0.45.0: M1–M7 — exotic piston layouts, n-turbo forced induction, dynamic storms, VFX, tethers & aerospace
 

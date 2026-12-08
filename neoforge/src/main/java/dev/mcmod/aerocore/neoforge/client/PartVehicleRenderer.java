@@ -155,11 +155,25 @@ public class PartVehicleRenderer extends EntityRenderer<PartVehicle> {
                 if (renderer != null) {
                     stack.pushPose();
                     mount(stack, pose, installed);
-                    MeshBakery.Baked baked = MeshBakery.get(part, () -> {
-                        PartMesh local = new PartMesh();
-                        renderer.mesh(part, local);
-                        return local;
-                    }, renderer.bake(part));
+                    // 0.46: a weathered look (a wreck, a worn part) is baked per vehicle, part and look; 0 is the shared bake
+                    PartWeathering w = weathering;
+                    int look = w == null ? 0 : w.look(entity, installed);
+                    MeshBakery.Baked baked;
+                    if (look == 0) {
+                        baked = MeshBakery.get(part, () -> {
+                            PartMesh local = new PartMesh();
+                            renderer.mesh(part, local);
+                            return local;
+                        }, renderer.bake(part));
+                    } else {
+                        Looked key = looked(entity, installed.id(), look);
+                        baked = MeshBakery.get(key, () -> {
+                            PartMesh local = new PartMesh();
+                            renderer.mesh(part, local);
+                            return w.apply(local, part, key.look(), key.seed());
+                        }, renderer.bake(part));
+                        if (baked == null) { baked = MeshBakery.peek(part); }   // the part as built until its look is baked
+                    }
                     int partLight = light;
                     PartRenderer.Drawn drawnNow = null;
                     if (baked != null && baked.radius() > 0) {
@@ -199,6 +213,35 @@ public class PartVehicleRenderer extends EntityRenderer<PartVehicle> {
             }
         }
         super.render(entity, yaw, partialTick, stack, buffers, light);
+    }
+
+    /** 0.46: the registered weathering (PartWeathering.register), or null. */
+    static volatile PartWeathering weathering;
+    /** 0.46: the keys of weathered bakes, by vehicle and part id (held while the vehicle is, so its bakes are). */
+    private static final Map<PartVehicle, Map<String, Looked>> LOOKED = new WeakHashMap<>();
+
+    /** A weathered bake's key: a look of one part on one vehicle, and the seed of its dents (MeshBakery keys by identity). */
+    private static final class Looked {
+        private final int look;
+        private final long seed;
+
+        Looked(int look, long seed) { this.look = look; this.seed = seed; }
+
+        int look() { return look; }
+
+        long seed() { return seed; }
+    }
+
+    private static Looked looked(PartVehicle entity, String partId, int look) {
+        Map<String, Looked> byPart = LOOKED.computeIfAbsent(entity, e -> new java.util.HashMap<>());
+        Looked k = byPart.get(partId);
+        if (k == null || k.look != look) {
+            java.util.UUID id = entity.getUUID();
+            long seed = (id.getMostSignificantBits() * 31 + id.getLeastSignificantBits()) ^ partId.hashCode() * 0x9E3779B97F4A7C15L;
+            k = new Looked(look, seed);
+            byPart.put(partId, k);
+        }
+        return k;
     }
 
     /** 0.39: baked meshes' boxes (their farthest level's), kept while the mesh is. */
