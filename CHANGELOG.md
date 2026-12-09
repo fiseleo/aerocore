@@ -3,6 +3,25 @@
 AeroCore's versions, newest first. Before 0.41 AeroCore was not released; the detailed development log (in Traditional
 Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's validation is in [docs](docs).
 
+## 0.47.0: handling calculations for hdfv 0.30's factories and logistics
+
+- **New package `api.handling`** (pure Java, see [docs/HANDLING.md](docs/HANDLING.md)):
+  - `MotionProfile`: rest-to-rest moves under a speed, acceleration and optional jerk limit (trapezoid or seven-segment
+    S-curve, short moves as triangles), exact position, speed and acceleration at any time, and `stretchedTo` for
+    moves that must take longer.
+  - `AxisMove`: several axes moved together, the slowest setting the time.
+  - `SerialArm`: a six-axis arm with a spherical wrist. Forward kinematics, every link's frame, the analytic inverse
+    with all its solutions (up to eight) inside the joint limits, the nearest solution to the current angles (which
+    also settles a wrist singularity), synchronized joint moves, and the payload a wrist takes at an offset.
+  - `StackerCycle`: a stacker crane's single and dual command cycles after FEM 9.851.
+  - `BeltConveyor`: a belt's drive force and power after DIN 22101's simplified method (length coefficient from its
+    table).
+  - `OverheadCrane`: hoist and travel power, hoist speed from a motor, the hook's swing period and the acceleration
+    that leaves it still.
+- **`api.manufacture`**: die casting's locking force and shot cycle (`Casting.lockingForceN`, `dieCycleS`); blanking,
+  bending and drawing forces (`SheetForming`); a tandem press line's strokes per minute (`PressLine`).
+- Tests: `HandlingTest`, `SerialArmTest` (2000 random poses round-trip through the inverse), `PressAndDieTest`.
+
 ## 0.46.0: mesh tools for hdfv 0.29's modelling overhaul
 
 - **New shapes in `api.mesh.MeshBuilder`**:
