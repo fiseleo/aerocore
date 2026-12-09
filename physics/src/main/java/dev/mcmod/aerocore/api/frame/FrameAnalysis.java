@@ -10,6 +10,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.SplittableRandom;
 
 /**
  * Design-time analyses of a Frame (0.33), linear and static: the twist stiffness between stations (for the physics'
@@ -25,6 +27,9 @@ import java.util.Objects;
  * concentrations at the joints.
  * <p>Rigid-body motions the supports leave free are held at the node nearest the frame's middle; the loads must leave
  * those motions balanced (a load case checks it), so that node carries nothing.
+ * <p>0.48, for structures: uniform loads along members (MemberLoad, selfWeight), a frame factored once and solved for
+ * many load cases (prepare), tension-only and compression-only members and supports that lift off (Behaviour), the
+ * axial forces' geometric stiffness (second order, P-Δ) and the first elastic buckling factor (bucklingFactor).
  */
 public final class FrameAnalysis {
     /** Load factors of the standard cases (g). */
@@ -264,6 +269,265 @@ public final class FrameAnalysis {
         return h.result(f, h.solve(f));
     }
 
+    // ---------------------------------------------------------------- 0.48: structures
+
+    /**
+     * A uniform load along a member (0.48): N per metre of its length, in the frame's axes (its own weight, a deck's load,
+     * wind on it). It reaches the nodes as its consistent nodal loads (the fixed-end forces turned round) and is taken back
+     * out of the member's end forces, so a member's forces, and the peak moment along it (peakForces), are exact for a
+     * uniform load.
+     */
+    public record MemberLoad(int member, Vec3d perMetreN) {
+        public MemberLoad {
+            Objects.requireNonNull(perMetreN, "perMetreN");
+            Require.finite(perMetreN.x(), "A member load"); Require.finite(perMetreN.y(), "A member load"); Require.finite(perMetreN.z(), "A member load");
+        }
+    }
+
+    /** Every member's own weight (0.48): ρ A g per metre toward -y. */
+    public static List<MemberLoad> selfWeight(Frame frame, double gravity) {
+        Require.nonnegative(gravity, "Gravity");
+        List<MemberLoad> out = new ArrayList<>(frame.memberCount());
+        for (int i = 0; i < frame.memberCount(); i++) {
+            Frame.Member m = frame.member(i);
+            out.add(new MemberLoad(i, new Vec3d(0, -m.section().kgPerM(m.material()) * gravity, 0)));
+        }
+        return out;
+    }
+
+    /**
+     * How members and supports act in a load case (0.48). Tension-only members (cables, hangers, rods) go slack when they
+     * would shorten; compression-only ones (a strut resting in a seat) let go when they would lengthen; the supports at
+     * lift-off nodes (a bearing sitting on a pier) only push up (+y) and let go when they would have to pull down. Each is
+     * found by re-solving: one let go keeps SLACK of its stiffness (so its nodes stay joined) and comes back when the
+     * structure would push into it again. Second order: each member's geometric stiffness from its axial force is added
+     * and the case re-solved until the axial forces settle (a compressed frame sways further, a tight cable stiffens; P-Δ
+     * on the members, small displacements); at or beyond buckling it throws IllegalStateException.
+     */
+    public record Behaviour(Set<Integer> tensionOnly, Set<Integer> compressionOnly, Set<Integer> liftOff, boolean secondOrder) {
+        /** Every member and support both ways, first order. */
+        public static final Behaviour LINEAR = new Behaviour(Set.of(), Set.of(), Set.of(), false);
+        public Behaviour {
+            tensionOnly = Set.copyOf(tensionOnly); compressionOnly = Set.copyOf(compressionOnly); liftOff = Set.copyOf(liftOff);
+        }
+        public Behaviour withSecondOrder() { return new Behaviour(tensionOnly, compressionOnly, liftOff, true); }
+    }
+
+    /** The share of its stiffness a member let go keeps (0.48). */
+    public static final double SLACK = 1e-6;
+    private static final int ROUNDS = 40;
+
+    /**
+     * A load case with loads at nodes and along members and members and supports that act one way (0.48). With
+     * Behaviour.LINEAR and no member loads it is loadCase(frame, nodeLoads, supports).
+     */
+    public static LoadResult loadCase(Frame frame, List<NodeLoad> nodeLoads, List<MemberLoad> memberLoads, List<Support> supports, Behaviour behaviour) {
+        double[] f = nodal(frame, nodeLoads);
+        double[][] eq = equivalent(frame, memberLoads, f);
+        int nm = frame.memberCount();
+        for (int m : behaviour.tensionOnly()) { if (m < 0 || m >= nm) { throw new IllegalArgumentException("No member " + m); } }
+        for (int m : behaviour.compressionOnly()) { if (m < 0 || m >= nm) { throw new IllegalArgumentException("No member " + m); } }
+        boolean[] off = new boolean[nm];
+        Set<Integer> released = new LinkedHashSet<>();
+        double[][] geometric = null;
+        double[] axial = null;
+        double firstReach = 0;
+        boolean oneWay = !behaviour.tensionOnly().isEmpty() || !behaviour.compressionOnly().isEmpty() || !behaviour.liftOff().isEmpty();
+        for (int round = 0; round < ROUNDS; round++) {
+            double[] scale = null;
+            for (int m = 0; m < nm; m++) { if (off[m]) { if (scale == null) { scale = new double[nm]; Arrays.fill(scale, 1); } scale[m] = SLACK; } }
+            List<Support> active = new ArrayList<>(supports.size());
+            for (Support s : supports) { if (!released.contains(s.node())) { active.add(s); } }
+            Held h;
+            double[] u;
+            try {
+                h = new Held(frame, active, scale, geometric);
+                u = h.solve(f);
+            } catch (FrameDisconnectedException e) {
+                if (geometric != null) { throw new IllegalStateException("The loads reach the frame's buckling load", e); }
+                throw e;
+            }
+            LoadResult r = h.result(f, u, eq);
+            boolean changed = false;
+            for (int m : behaviour.tensionOnly()) {
+                boolean slack = stretch(frame, m, u) < 0;
+                if (slack != off[m]) { off[m] = slack; changed = true; }
+            }
+            for (int m : behaviour.compressionOnly()) {
+                boolean open = stretch(frame, m, u) > 0;
+                if (open != off[m]) { off[m] = open; changed = true; }
+            }
+            for (int node : behaviour.liftOff()) {
+                boolean free = released.contains(node);
+                boolean let = free ? u[node * 6 + 1] >= 0 : reactionY(r, node) < 0;
+                if (let != free) { if (let) { released.add(node); } else { released.remove(node); } changed = true; }
+            }
+            double reach = 0;
+            for (int i = 0; i < u.length; i += 6) { reach = Math.max(reach, Math.abs(u[i]) + Math.abs(u[i + 1]) + Math.abs(u[i + 2])); }
+            if (round == 0) { firstReach = reach; }
+            if (behaviour.secondOrder()) {
+                if (firstReach > 0 && reach > 1e3 * firstReach) { throw new IllegalStateException("The loads reach the frame's buckling load"); }
+                double[] next = new double[nm];
+                double change = 0, size = 0;
+                for (MemberResult mr : r.members()) {
+                    next[mr.member()] = off[mr.member()] ? 0 : mr.axialN();
+                    size = Math.max(size, Math.abs(next[mr.member()]));
+                    if (axial != null) { change = Math.max(change, Math.abs(next[mr.member()] - axial[mr.member()])); }
+                }
+                boolean settled = axial != null && change <= 1e-7 * Math.max(size, 1e-9);
+                axial = next;
+                geometric = new double[nm][];
+                for (int m = 0; m < nm; m++) { geometric[m] = Beam.geometric(frame, m, axial[m]); }
+                if (!changed && settled) { return r; }
+                if (round == ROUNDS - 1) { throw new IllegalStateException("The loads reach the frame's buckling load"); }
+            } else if (!changed) {
+                return r;
+            } else if (!oneWay) {
+                return r;
+            }
+        }
+        throw new IllegalStateException("The members and supports that act one way found no settled state in " + ROUNDS + " rounds");
+    }
+
+    private static double reactionY(LoadResult r, int node) {
+        for (Reaction x : r.reactions()) { if (x.node() == node) { return x.forceN().y(); } }
+        return 0;
+    }
+
+    /** How far a member's ends move apart along it (m). */
+    private static double stretch(Frame frame, int member, double[] u) {
+        Frame.Member m = frame.member(member);
+        Vec3d x = frame.axes(member)[0];
+        int a = m.a() * 6, b = m.b() * 6;
+        return (u[b] - u[a]) * x.x() + (u[b + 1] - u[a + 1]) * x.y() + (u[b + 2] - u[a + 2]) * x.z();
+    }
+
+    private static double[] nodal(Frame frame, List<NodeLoad> nodeLoads) {
+        double[] f = new double[6 * frame.nodeCount()];
+        for (NodeLoad l : nodeLoads) {
+            frame.position(l.node());
+            int b = l.node() * 6;
+            f[b] += l.forceN().x(); f[b + 1] += l.forceN().y(); f[b + 2] += l.forceN().z();
+            f[b + 3] += l.momentNm().x(); f[b + 4] += l.momentNm().y(); f[b + 5] += l.momentNm().z();
+        }
+        return f;
+    }
+
+    /**
+     * The member loads' consistent nodal loads in each member's axes (12 per member, null for one without a load), and
+     * added to f in the frame's axes. A uniform w (member axes x, y, z) on length L: w L / 2 at each end along each axis,
+     * moments w_y L² / 12 about z at a and the opposite at b, and -w_z L² / 12 about y at a and the opposite at b.
+     */
+    private static double[][] equivalent(Frame frame, List<MemberLoad> memberLoads, double[] f) {
+        if (memberLoads.isEmpty()) { return null; }
+        double[][] eq = new double[frame.memberCount()][];
+        for (MemberLoad l : memberLoads) {
+            if (l.member() < 0 || l.member() >= frame.memberCount()) { throw new IllegalArgumentException("No member " + l.member()); }
+            Vec3d[] axes = frame.axes(l.member());
+            double len = frame.lengthM(l.member());
+            double wx = l.perMetreN().dot(axes[0]), wy = l.perMetreN().dot(axes[1]), wz = l.perMetreN().dot(axes[2]);
+            double h = len / 2, m = len * len / 12;
+            double[] e = {wx * h, wy * h, wz * h, 0, -wz * m, wy * m, wx * h, wy * h, wz * h, 0, wz * m, -wy * m};
+            double[] sum = eq[l.member()];
+            if (sum == null) { eq[l.member()] = e; } else { for (int i = 0; i < 12; i++) { sum[i] += e[i]; } }
+        }
+        for (int m = 0; m < eq.length; m++) {
+            if (eq[m] == null) { continue; }
+            Frame.Member mem = frame.member(m);
+            double[] r = Beam.rotation(frame, m);
+            for (int blk = 0; blk < 4; blk++) {
+                Vec3d v = Beam.toFrame(eq[m], blk, r);
+                int b = (blk < 2 ? mem.a() : mem.b()) * 6 + (blk % 2) * 3;
+                f[b] += v.x(); f[b + 1] += v.y(); f[b + 2] += v.z();
+            }
+        }
+        return eq;
+    }
+
+    /**
+     * The greatest axial force and moments along a member (0.48) from its result and the uniform load on it (N per metre,
+     * frame axes; zero for none): {|N| max (N), |M_y| max, |M_z| max (N m)} in the member's axes. With a uniform load the
+     * moment is a parabola, M_z(x) = -M_z,a + x V_y,a + w_y x² / 2 (and M_y(x) = -M_y,a - x V_z,a - w_z x² / 2), so its peak
+     * is at an end or where the shear passes zero.
+     */
+    public static double[] peakForces(Frame frame, MemberResult r, Vec3d perMetreN) {
+        Vec3d[] axes = frame.axes(r.member());
+        double len = frame.lengthM(r.member());
+        double wy = perMetreN.dot(axes[1]), wz = perMetreN.dot(axes[2]);
+        double[] f = endArray(r);
+        double[] peaks = new double[3];
+        peaks[0] = Math.max(Math.abs(f[0]), Math.abs(f[6]));
+        peaks[1] = Math.max(Math.abs(f[4]), Math.abs(f[10]));
+        peaks[2] = Math.max(Math.abs(f[5]), Math.abs(f[11]));
+        for (double x : interior(f, wy, wz, len)) {
+            peaks[1] = Math.max(peaks[1], Math.abs(-f[4] - x * f[2] - wz * x * x / 2));
+            peaks[2] = Math.max(peaks[2], Math.abs(-f[5] + x * f[1] + wy * x * x / 2));
+        }
+        return peaks;
+    }
+
+    private static double[] endArray(MemberResult r) {
+        return new double[]{r.atA().forceN().x(), r.atA().forceN().y(), r.atA().forceN().z(), r.atA().momentNm().x(), r.atA().momentNm().y(), r.atA().momentNm().z(),
+                r.atB().forceN().x(), r.atB().forceN().y(), r.atB().forceN().z(), r.atB().momentNm().x(), r.atB().momentNm().y(), r.atB().momentNm().z()};
+    }
+
+    /** Where along a loaded member a moment peaks inside it: where V_y or V_z passes zero. */
+    private static double[] interior(double[] f, double wy, double wz, double len) {
+        double[] out = new double[2];
+        int n = 0;
+        if (wy != 0) { double x = -f[1] / wy; if (x > 0 && x < len) { out[n++] = x; } }
+        if (wz != 0) { double x = -f[2] / wz; if (x > 0 && x < len) { out[n++] = x; } }
+        return Arrays.copyOf(out, n);
+    }
+
+    /**
+     * A frame on its supports factored once (0.48), for many load cases on the same structure (a bridge's dead load, then
+     * each tick's traffic), first order and both ways: the cases add (superposition).
+     */
+    public static Prepared prepare(Frame frame, List<Support> supports) { return new Prepared(frame, new Held(frame, supports)); }
+
+    /** A factored frame on its supports (prepare). */
+    public static final class Prepared {
+        private final Frame frame;
+        private final Held held;
+        private Prepared(Frame frame, Held held) { this.frame = frame; this.held = held; }
+        public Frame frame() { return frame; }
+        /** The full answer to loads at nodes and along members. */
+        public LoadResult solve(List<NodeLoad> nodeLoads, List<MemberLoad> memberLoads) {
+            double[] f = nodal(frame, nodeLoads);
+            double[][] eq = equivalent(frame, memberLoads, f);
+            return held.result(f, held.solve(f), eq);
+        }
+        /** Displacements only (6 per node) under nodal loads (6 per node): the cheap path for a moving load each tick. */
+        public double[] displacements(double[] loads) {
+            if (loads.length != 6 * frame.nodeCount()) { throw new IllegalArgumentException("Loads are 6 per node"); }
+            return held.solve(loads);
+        }
+        /** The answer to nodal loads (6 per node), with members' results. */
+        public LoadResult solve(double[] loads) { return held.result(loads.clone(), displacements(loads), null); }
+        /** Freedoms: 6 per node. */
+        public int freedoms() { return 6 * frame.nodeCount(); }
+        Held held() { return held; }
+    }
+
+    /**
+     * The first elastic buckling factor (0.48): how many times the loads may grow before the frame buckles, the least
+     * positive λ in (K + λ K_G) φ = 0, K_G the members' geometric stiffness under the loads' axial forces (first order,
+     * both ways). Found by subspace iteration; Infinity when no positive λ is found (nothing compressed).
+     */
+    public static double bucklingFactor(Frame frame, List<NodeLoad> nodeLoads, List<MemberLoad> memberLoads, List<Support> supports) {
+        Held h = new Held(frame, supports);
+        double[] f = nodal(frame, nodeLoads);
+        double[][] eq = equivalent(frame, memberLoads, f);
+        LoadResult r = h.result(f, h.solve(f), eq);
+        int nm = frame.memberCount();
+        double[][] kg = new double[nm][];
+        for (MemberResult mr : r.members()) { kg[mr.member()] = Beam.geometric(frame, mr.member(), mr.axialN()); }
+        // B x = -K_G x, so the wanted μ = 1 / λ is B's largest positive
+        double[] mu = Eigen.largest(h, x -> { double[] y = h.memberProduct(kg, x); for (int i = 0; i < y.length; i++) { y[i] = -y[i]; } return y; }, 1, true);
+        return mu.length == 0 || !(mu[0] > 0) ? Double.POSITIVE_INFINITY : 1 / mu[0];
+    }
+
     /**
      * The standard chassis cases on the wheels' vertical springs, with the frame's own mass (nodeMassesKg) and the carried
      * masses at their nodes, gravity g (m/s^2) down:
@@ -483,7 +747,7 @@ public final class FrameAnalysis {
     }
 
     /** A frame on its supports, factored, with the rigid-body motions they leave free held at one node. */
-    private static final class Held {
+    static final class Held {
         final Frame frame;
         final FrameSolver solver;
         /** The supported nodes, each once, in the supports' order. */
@@ -492,9 +756,19 @@ public final class FrameAnalysis {
         final double[][] free;
         final Vec3d origin;
         final double lc;
+        /** 0.48: springs to the ground and every held freedom (the supports' and the reference node's), 6 per node. */
+        final double[] springs;
+        final boolean[] held;
+        /** 0.48: each member's stiffness scale (null: 1) and geometric stiffness in its own axes (null, or null entries: none). */
+        final double[] scale;
+        final double[][] geometric;
 
-        Held(Frame frame, List<Support> supports) {
+        Held(Frame frame, List<Support> supports) { this(frame, supports, null, null); }
+
+        Held(Frame frame, List<Support> supports, double[] scale, double[][] geometric) {
             this.frame = frame;
+            this.scale = scale;
+            this.geometric = geometric;
             int n = frame.nodeCount();
             if (n == 0) { throw new IllegalArgumentException("A frame needs nodes"); }
             double[] springs = new double[6 * n];
@@ -542,7 +816,49 @@ public final class FrameAnalysis {
             free = loose.toArray(new double[0][]);
             boolean[] all = fixed.clone();
             for (int d : holding(reference)) { all[reference * 6 + d] = true; }
-            solver = FrameSolver.factor(frame, springs, all);
+            this.springs = springs;
+            this.held = all;
+            double[][] extra = null;
+            if (geometric != null) {
+                extra = new double[frame.memberCount()][];
+                for (int m = 0; m < extra.length; m++) { if (geometric[m] != null) { extra[m] = Beam.toFrame(geometric[m], Beam.rotation(frame, m)); } }
+            }
+            solver = FrameSolver.factor(frame, springs, all, scale, extra);
+        }
+
+        /** A member's stiffness in its own axes as this solve has it: scaled, with its geometric stiffness. */
+        double[] memberStiffness(int m) {
+            double[] k = Beam.local(frame, m);
+            double sc = scale == null ? 1 : scale[m];
+            double[] g = geometric == null ? null : geometric[m];
+            if (sc != 1 || g != null) { for (int i = 0; i < 144; i++) { k[i] = k[i] * sc + (g == null ? 0 : g[i]); } }
+            return k;
+        }
+
+        /** K x (0.48): the members' forces plus the springs, 0 on held freedoms. */
+        double[] stiffnessProduct(double[] x) {
+            double[] y = internal(x, null);
+            for (int i = 0; i < y.length; i++) { y[i] = held[i] ? 0 : y[i] + springs[i] * x[i]; }
+            return y;
+        }
+
+        /** Σ M x over members' matrices in their own axes (0.48; null entries: none), 0 on held freedoms. */
+        double[] memberProduct(double[][] local, double[] x) {
+            double[] y = new double[x.length];
+            int[] eq = new int[12];
+            for (int m = 0; m < frame.memberCount(); m++) {
+                if (local[m] == null) { continue; }
+                double[] g = Beam.toFrame(local[m], Beam.rotation(frame, m));
+                Frame.Member mem = frame.member(m);
+                for (int p = 0; p < 6; p++) { eq[p] = mem.a() * 6 + p; eq[6 + p] = mem.b() * 6 + p; }
+                for (int p = 0; p < 12; p++) {
+                    double s = 0;
+                    for (int q = 0; q < 12; q++) { s += g[p * 12 + q] * x[eq[q]]; }
+                    y[eq[p]] += s;
+                }
+            }
+            for (int i = 0; i < y.length; i++) { if (held[i]) { y[i] = 0; } }
+            return y;
         }
 
         /** How far freedom d of a node moves in each unit rigid motion (translation x y z, rotation about x y z times lc). */
@@ -607,21 +923,33 @@ public final class FrameAnalysis {
         }
 
         /** The forces the members need at the nodes (6 per node); members (or null) receives each member's result. */
-        double[] internal(double[] u, List<MemberResult> members) {
+        double[] internal(double[] u, List<MemberResult> members) { return internal(u, members, null); }
+
+        /** As internal, each member's result with its load along it (0.48; eq: consistent loads in member axes, or null). */
+        double[] internal(double[] u, List<MemberResult> members, double[][] eq) {
             double[] out = new double[6 * frame.nodeCount()];
             for (int m = 0; m < frame.memberCount(); m++) {
                 Frame.Member mem = frame.member(m);
-                double[] r = Beam.rotation(frame, m), f = Beam.endForces(frame, m, r, Beam.local(frame, m), u);
+                double[] r = Beam.rotation(frame, m), f = Beam.endForces(frame, m, r, memberStiffness(m), u);
                 for (int blk = 0; blk < 4; blk++) {
                     Vec3d v = Beam.toFrame(f, blk, r);
                     int b = (blk < 2 ? mem.a() : mem.b()) * 6 + (blk % 2) * 3;
                     out[b] += v.x(); out[b + 1] += v.y(); out[b + 2] += v.z();
                 }
                 if (members == null) { continue; }
+                double[] e = eq == null ? null : eq[m];
+                if (e != null) { for (int i = 0; i < 12; i++) { f[i] -= e[i]; } }
                 Section s = mem.section();
                 Section.TorsionStress torsion = s.torsionStress(mem.material(), frame.lengthM(m), mem.jointFactor(), f[9]);
-                double axial = Math.abs(f[6]) / s.areaM2();
-                double sigma = axial + Math.max(s.bendingPa(f[4], f[5]), s.bendingPa(f[10], f[11])) + torsion.warpingPa();
+                double axial = (e == null ? Math.abs(f[6]) : Math.max(Math.abs(f[0]), Math.abs(f[6]))) / s.areaM2();
+                double bend = Math.max(s.bendingPa(f[4], f[5]), s.bendingPa(f[10], f[11]));
+                if (e != null) {
+                    double len = frame.lengthM(m), wy = 2 * e[1] / len, wz = 2 * e[2] / len;
+                    for (double x : interior(f, wy, wz, len)) {
+                        bend = Math.max(bend, s.bendingPa(-f[4] - x * f[2] - wz * x * x / 2, -f[5] + x * f[1] + wy * x * x / 2));
+                    }
+                }
+                double sigma = axial + bend + torsion.warpingPa();
                 double tau = torsion.shearPa();
                 double vonMises = Math.sqrt(sigma * sigma + 3 * tau * tau);
                 members.add(new MemberResult(m, new EndForces(new Vec3d(f[0], f[1], f[2]), new Vec3d(f[3], f[4], f[5])),
@@ -630,9 +958,11 @@ public final class FrameAnalysis {
             return out;
         }
 
-        LoadResult result(double[] loads, double[] u) {
+        LoadResult result(double[] loads, double[] u) { return result(loads, u, null); }
+
+        LoadResult result(double[] loads, double[] u, double[][] eq) {
             List<MemberResult> members = new ArrayList<>(frame.memberCount());
-            double[] internal = internal(u, members);
+            double[] internal = internal(u, members, eq);
             List<Reaction> reactions = new ArrayList<>(supported.length);
             for (int node : supported) {
                 int b = node * 6;

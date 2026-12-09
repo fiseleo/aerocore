@@ -407,6 +407,38 @@ public final class VehicleGameTests {
     }
 
     /**
+     * 0.48: GroundLoads. A 200 kg ball resting on watched stone presses its weight (to 2 %), all of it into the cells
+     * under it; stone nobody watches gets nothing.
+     */
+    @GameTest(templateNamespace = "aerocore", template = "hull_pool", timeoutTicks = 60, batch = "aerocore_ground_loads")
+    public static void aRestingBallPressesItsWeightOnTheWatchedCell(GameTestHelper h) {
+        for (int x = 0; x < 24; x++) for (int z = 0; z < 16; z++) { h.setBlock(new BlockPos(x, 0, z), Blocks.STONE); }
+        java.util.List<BlockPos> cells = new java.util.ArrayList<>();
+        for (int x = 2; x < 11; x++) for (int z = 4; z < 13; z++) { cells.add(h.absolutePos(new BlockPos(x, 0, z))); }
+        for (BlockPos c : cells) { GroundLoads.watch(h.getLevel(), c); }
+        PartVehicle a = resting(h, 6.5), far = resting(h, 18.5);
+        h.runAfterDelay(30, () -> {
+            try {
+                double weight = a.vehicle().properties().massKg() * 9.80665;
+                Map<Long, Vec3d> loads = a.groundLoads();
+                double down = 0;
+                for (Vec3d f : loads.values()) { down -= f.y(); }
+                h.assertTrue(Math.abs(down - weight) < 0.02 * weight, "the weight on the watched cells: " + down + " N against " + weight);
+                // the ball's centre stands over x 6.5 and on the line between z 7 and 8
+                BlockPos o = h.absolutePos(BlockPos.ZERO);
+                for (long key : loads.keySet()) {
+                    BlockPos c = BlockPos.of(key);
+                    h.assertTrue(c.getX() - o.getX() == 6 && c.getY() == o.getY() && Math.abs(c.getZ() - o.getZ() - 7.5) == 0.5, "only under it: " + c);
+                }
+                h.assertTrue(far.groundLoads().isEmpty(), "unwatched stone gets nothing: " + far.groundLoads());
+                h.succeed();
+            } finally {
+                for (BlockPos c : cells) { GroundLoads.unwatch(h.getLevel(), c); }
+            }
+        });
+    }
+
+    /**
      * 0.42: a ball's condition and cargo belong to the vehicle entity: set on the server, saved and loaded with it; and
      * vanilla's hurt() reaches listeners as PartVehicle.Hurt, answering true only when one takes it.
      */

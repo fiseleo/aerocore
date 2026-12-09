@@ -837,6 +837,8 @@ CFD CSV／圖在 `cfd/build/experiments/water/` 或 `air/`；`scripts/plot-cfd.p
 - [CFD](docs/CFD.md)：獨立流道求解與離線圖，不等同於遊戲環境流場。
 - [大氣](docs/ATMOSPHERE.md)：全世界的風、天空、雲與雨雪、飛行用大氣、空氣資料與一點的風（0.38）；[地面載具](docs/GROUND.md)：輪胎、滾動阻力、軟地面。
 - [車架](docs/FRAME.md)：會扭的車架進物理、梁 FEM、承載式車身的扭轉（0.33）。
+- [大地與營建材料](docs/GEOTECH.md)：基礎承載力、土壓力、Bishop 邊坡、滲流與揚壓力、Bond 破碎、水泥窯與 Bogue、ACI 211.1 配比（0.48）。
+- [結構](docs/STRUCTURE.md)：分布荷載、預先分解、單向構件、二階與挫屈、自然頻率、方塊格子 `Lattice`、鋼構與鋼筋混凝土檢核、預力、纜索、交通荷載、`GroundLoads`（0.48）。
 - [鉸接](docs/COUPLING.md)：兩台載具的接頭、求解、世界中的連結、驗證（0.36）。
 - [機械](docs/MACHINERY.md)：車內關節、液壓迴路、履帶與鋼輪、工具與地形、繩索與吊掛、遊戲端（0.43）；[土方、施工與起重的計算](docs/EARTHMOVING.md)：`api.earthmoving`、`api.lifting`、`api.hydraulic` 的公式、來源與限制（0.43）。
 - [狀況、損壞與貨艙](docs/CONDITION.md)：狀況項目、`api.damage` 的公式與來源、執行時零件的磨損與效果、貨艙、`PartVehicle.Hurt`（0.42）。

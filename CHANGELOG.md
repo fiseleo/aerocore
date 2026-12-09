@@ -3,6 +3,31 @@
 AeroCore's versions, newest first. Before 0.41 AeroCore was not released; the detailed development log (in Traditional
 Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's validation is in [docs](docs).
 
+## 0.48.0: structures, geotechnics and construction materials for hdfv 0.31's civil engineering
+
+- **Frame analysis for structures** (`api.frame`, see [docs/STRUCTURE.md](docs/STRUCTURE.md)):
+  - Uniform loads along members (`MemberLoad`, `selfWeight`) as consistent nodal loads, with the peak moment inside a
+    span (`peakForces`) counted in each member's usage.
+  - `prepare`: a frame on its supports factored once, then solved for many load cases.
+  - `Behaviour`: tension-only and compression-only members (cables, struts) and supports that lift off, found by
+    re-solving; second-order analysis with the members' geometric stiffness (P-Δ).
+  - `bucklingFactor` (the first elastic buckling factor) and `Modal` (natural frequencies and mode shapes with lumped
+    masses), both by subspace iteration.
+  - `Lattice`: a frame of cubes for block structures, solved without assembly by block-Jacobi conjugate gradients from
+    the last answer, naming the pieces no support holds.
+- **New package `api.structure`**: `Grades` (EN steel, rebar, strand, concrete classes, glulam), `MemberCheck` (EN 1993-1-1
+  resistance and buckling), `RcSection` (EN 1992-1-1 and ACI 318 reinforced concrete sections), `Prestress`, `Cable`
+  (parabola, catenary, Ernst, Irvine), `MovingLoads` (EN 1991-2 LM1, AASHTO HL-93, influence-line envelopes).
+- **New package `api.geotech`** (see [docs/GEOTECH.md](docs/GEOTECH.md)): `Foundation` (Terzaghi, Meyerhof, Vesic bearing
+  capacity, eccentric loads, settlement), `EarthPressure` (Rankine, Coulomb, wall thrust), `SlopeStability` (Bishop's
+  simplified method and a critical-circle search), `Seepage` (Lane's creep, uplift under a dam's base).
+- **New package `api.construction`**: `Crushing` (Bond's work index, Gaudin–Schuhmann), `CementKiln` (moduli, Bogue,
+  calcination CO₂, kiln fuel), `MixDesign` (ACI 211.1 absolute volumes, Abrams' law, slump, adiabatic rise).
+- **Game side**: `GroundLoads` lets a mod watch block cells; `PartVehicle.groundLoads()` gives the force each vehicle put
+  on each watched cell in its last tick. Read only: the step is unchanged.
+- Tests: `StructureFrameTest`, `StructureTest`, `GeotechTest`, `ConstructionTest`; GameTest
+  `aRestingBallPressesItsWeightOnTheWatchedCell`.
+
 ## 0.47.0: handling calculations for hdfv 0.30's factories and logistics
 
 - **New package `api.handling`** (pure Java, see [docs/HANDLING.md](docs/HANDLING.md)):

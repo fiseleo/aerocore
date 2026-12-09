@@ -32,6 +32,15 @@ public final class FrameSolver {
      * null: none) and factors it.
      */
     public static FrameSolver factor(Frame frame, double[] springs, boolean[] fixed) {
+        return factor(frame, springs, fixed, null, null);
+    }
+
+    /**
+     * As factor, with each member's stiffness scaled (null: all 1; 0.48: a slack cable or a member let go is kept at a
+     * small share so its nodes stay joined) and extra 12 x 12 member matrices in the frame's axes added (null, or null
+     * entries: none; 0.48: the geometric stiffness of a second-order analysis).
+     */
+    static FrameSolver factor(Frame frame, double[] springs, boolean[] fixed, double[] memberScale, double[][] extra) {
         int n = frame.nodeCount();
         if (n == 0) { throw new IllegalArgumentException("A frame needs nodes"); }
         if (springs != null && springs.length != 6 * n) { throw new IllegalArgumentException("Springs are 6 per node"); }
@@ -50,6 +59,11 @@ public final class FrameSolver {
         for (int m = 0; m < frame.memberCount(); m++) {
             Frame.Member mem = frame.member(m);
             double[] kg = Beam.toFrame(Beam.local(frame, m), Beam.rotation(frame, m));
+            double scale = memberScale == null ? 1 : memberScale[m];
+            double[] more = extra == null ? null : extra[m];
+            if (scale != 1 || more != null) {
+                for (int k = 0; k < 144; k++) { kg[k] = kg[k] * scale + (more == null ? 0 : more[k]); }
+            }
             for (int p = 0; p < 6; p++) { eq[p] = rank[mem.a()] * 6 + p; eq[6 + p] = rank[mem.b()] * 6 + p; }
             for (int p = 0; p < 12; p++) {
                 for (int q = 0; q < 12; q++) {

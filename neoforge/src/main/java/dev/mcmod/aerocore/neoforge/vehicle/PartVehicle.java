@@ -172,6 +172,8 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
     private Coupling clientCoupling;
     /** 0.37: this tick's touches (server), and what the client last heard of the velocity and scraping. */
     private final VehicleContacts.Tally tally = new VehicleContacts.Tally();
+    /** 0.48: the forces put on watched cells (GroundLoads), summed over the tick's substeps. */
+    private final GroundLoads.Tally groundTally = new GroundLoads.Tally();
     /** 0.37: whether the last tick had an impact, and the impulse of the last one told (a jam is told once). */
     private boolean impacting;
     /** 0.38: whether a contact sphere touched anything in this tick's substeps so far, and in the last whole tick. */
@@ -1029,6 +1031,7 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
         }
         forceOrigin = before.position();
         displayForces = result.forces();
+        groundTally.add(level(), before.position(), result.forces());
     }
 
     @Override public void correctPose(RigidBodyState corrected) { state.setBody(corrected); }
@@ -1058,6 +1061,7 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
             }
         }
         impacting = impact != null;
+        groundTally.publish();
         touching = touched;
         touched = false;
         List<String> asked = state.takeJettisons();
@@ -1649,6 +1653,12 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
         debugMode = mode;
     }
     @Override public List<AppliedForce> displayForces() { return displayForces; }
+
+    /**
+     * 0.48: the force (N, world axes; pressing down is -y) this vehicle put on each watched cell (GroundLoads) in its last
+     * stepped tick, averaged over the substeps, by BlockPos.asLong; empty when it touched none.
+     */
+    public Map<Long, Vec3d> groundLoads() { return groundTally.last(); }
     @Override public Vec3d forceOrigin() { return forceOrigin; }
     @Override public WaveRegions.Local waves() { return waves; }
     @Override public Vec3d modelOrigin() { return state == null ? new Vec3d(getX(), getY(), getZ()) : vehicle.origin(state.body()); }

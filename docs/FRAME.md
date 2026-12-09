@@ -37,6 +37,8 @@
 
 ## 結構計算（`api.frame`，設計時用）
 
+0.48 加上的分布荷載、預先分解、單向構件、二階分析、挫屈、自然頻率與方塊格子（`Lattice`）見 [STRUCTURE.md](STRUCTURE.md)。
+
 - `Section`：截面的面積、慣性矩、扭轉常數 J、翹曲常數 Cw、最外纖維、閉口或開口、外形輪廓（畫圖用）。
   `rectTube(b, h, t)`（Bredt：J = 2t(b−t)²(h−t)²/(b+h−2t)）、`box(b, h, tw, tf)`、`roundTube(d, t)`（J = 2I）、`channel(h, b, t)`、`iBeam(h, b, tw, tf)`；
   槽鋼與 I 型的 J、Cw 用中線尺寸，參數仍是外形尺寸。`restrainedTorsionNm2(材料, 長度)`、`torsionShearPa`、`torsionStress(材料, 長度, 接頭係數, 扭矩)`、

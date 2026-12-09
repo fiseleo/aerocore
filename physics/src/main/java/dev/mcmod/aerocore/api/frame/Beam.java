@@ -45,6 +45,32 @@ final class Beam {
 
     private static void set(double[] k, int i, int j, double v) { k[i * 12 + j] = v; k[j * 12 + i] = v; }
 
+    /** A member's geometric stiffness in its own axes under its axial force (N, tension positive) (0.48). */
+    static double[] geometric(Frame frame, int member, double axialN) {
+        Section s = frame.member(member).section();
+        return geometric(axialN, frame.lengthM(member), (s.iyM4() + s.izM4()) / s.areaM2());
+    }
+
+    /**
+     * The consistent geometric stiffness of the cubic bending shapes (0.48): N / (30 L) [36, 3L, -36, 3L; 3L, 4L², -3L, -L²;
+     * -36, -3L, 36, -3L; 3L, -L², -3L, 4L²] on v and the rotation about z, the same on w and the rotation about y with
+     * the coupling turned (dw/dx = -θy), and N I_p / (A L) on the twist (I_p / A: the polar radius of gyration squared).
+     */
+    static double[] geometric(double n, double l, double polarPerArea) {
+        double[] k = new double[144];
+        if (n == 0) { return k; }
+        double c = n / (30 * l), a = 36 * c, b = 3 * l * c, d = 4 * l * l * c, e = l * l * c;
+        set(k, 1, 1, a); set(k, 1, 5, b); set(k, 1, 7, -a); set(k, 1, 11, b);
+        set(k, 5, 5, d); set(k, 5, 7, -b); set(k, 5, 11, -e);
+        set(k, 7, 7, a); set(k, 7, 11, -b); set(k, 11, 11, d);
+        set(k, 2, 2, a); set(k, 2, 4, -b); set(k, 2, 8, -a); set(k, 2, 10, -b);
+        set(k, 4, 4, d); set(k, 4, 8, b); set(k, 4, 10, -e);
+        set(k, 8, 8, a); set(k, 8, 10, b); set(k, 10, 10, d);
+        double t = n * polarPerArea / l;
+        set(k, 3, 3, t); set(k, 3, 9, -t); set(k, 9, 9, t);
+        return k;
+    }
+
     /** Tᵀ k T: a member-axes matrix in the frame's axes (T the rotation on each of the four 3-vectors). */
     static double[] toFrame(double[] k, double[] r) {
         double[] out = new double[144], tmp = new double[9];
