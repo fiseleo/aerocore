@@ -35,7 +35,7 @@ class SectionTest {
 
     @Test void outlinesHoldTheSectionsAreasAndMoments() {
         for (Section s : List.of(Section.rectTube(0.08, 0.12, 0.004), Section.box(0.1, 0.16, 0.003, 0.006),
-                Section.channel(0.15, 0.06, 0.005), Section.iBeam(0.2, 0.1, 0.0056, 0.0085))) {
+                Section.channel(0.15, 0.06, 0.005), Section.iBeam(0.2, 0.1, 0.0056, 0.0085), Section.rectangle(0.2, 0.6))) {
             double[] p = polygon(s.outline());
             String what = s.kind().toString();
             assertEquals(s.areaM2(), p[0], 1e-12 * s.areaM2(), what + " area");
@@ -56,6 +56,22 @@ class SectionTest {
         assertEquals(round.areaM2(), p[0], 0.01 * round.areaM2());
         assertEquals(round.izM4(), p[4], 0.02 * round.izM4());
         assertEquals(round.iyM4(), p[3], 0.02 * round.iyM4());
+    }
+
+    /** 0.48: a solid rectangle's torsion by Roark's table: a square's J 0.1406 a⁴ and its shear 4.8 T / a³, a 1:3 bar's 0.263 a c³. */
+    @Test void aSolidRectangleTwistsAsRoarkSays() {
+        Section square = Section.rectangle(1, 1);
+        assertEquals(0.1406, square.torsionM4(), 2e-4);
+        assertEquals(4.8, square.torsionShearPa(1), 1e-12);
+        assertEquals(1.0 / 12, square.izM4(), 1e-15);
+        Section bar = Section.rectangle(0.2, 0.6);
+        assertEquals(0.263 * 0.6 * Math.pow(0.2, 3), bar.torsionM4(), 0.002 * bar.torsionM4());
+        assertEquals(0.2 * Math.pow(0.6, 3) / 12, bar.izM4(), 1e-15);
+        assertEquals(0.6 * Math.pow(0.2, 3) / 12, bar.iyM4(), 1e-15);
+        assertEquals(0.3, bar.outerYM(), 1e-15);
+        assertEquals(Section.Kind.SOLID_RECT, bar.kind());
+        // a square bar's St Venant shear against the elastic exact 1 / (0.208 a³): within 0.2 %
+        assertEquals(1 / 0.208, square.torsionShearPa(1), 0.002 / 0.208);
     }
 
     @Test void aRectangularTubeTwistsAsBredtSays() {

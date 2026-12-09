@@ -20,7 +20,7 @@ public record Section(Kind kind, double areaM2, double iyM4, double izM4, double
                       double outerYM, double outerZM, boolean closed, double wallM, double enclosedAreaM2, double[][] outline,
                       double sectorialM2) {
     /** The section's form; CUSTOM for one made from its properties. */
-    public enum Kind { RECT_TUBE, BOX, ROUND_TUBE, CHANNEL, I_BEAM, CUSTOM }
+    public enum Kind { RECT_TUBE, BOX, ROUND_TUBE, CHANNEL, I_BEAM, CUSTOM, SOLID_RECT }
 
     /**
      * The torsional stresses in a member (Pa): the greatest St Venant shear stress and the greatest warping normal stress
@@ -85,6 +85,11 @@ public record Section(Kind kind, double areaM2, double iyM4, double izM4, double
      */
     public double torsionShearPa(double torqueNm) {
         double t = Math.abs(torqueNm);
+        if (kind == Kind.SOLID_RECT) {
+            // 0.48: Roark (Table 10.7, case 4) at the middle of a long side: T (3a + 1.8b) / (a² b²), a the long side, b the short
+            double a = 2 * Math.max(outerYM, outerZM), b = 2 * Math.min(outerYM, outerZM);
+            return t * (3 * a + 1.8 * b) / (a * a * b * b);
+        }
         return closed ? t / (2 * enclosedAreaM2 * wallM) : t * wallM / torsionM4;
     }
 
@@ -117,6 +122,19 @@ public record Section(Kind kind, double areaM2, double iyM4, double izM4, double
     public double bendingPa(double momentYNm, double momentZNm) {
         if (kind == Kind.ROUND_TUBE) { return Math.hypot(momentYNm, momentZNm) * outerYM / izM4; }
         return Math.abs(momentYNm) * outerZM / iyM4 + Math.abs(momentZNm) * outerYM / izM4;
+    }
+
+    /**
+     * A solid rectangle (0.48: a concrete block, a glulam beam): width b (along z), height h (along y); A = b h,
+     * Iz = b h³ / 12, Iy = h b³ / 12, J = β a c³ with a the long side, c the short and β = (1 - 0.63 c / a + 0.052 (c / a)^5) / 3
+     * (Roark, Formulas for Stress and Strain, Table 10.7 case 4; 0.1406 for a square), no warping.
+     */
+    public static Section rectangle(double widthM, double heightM) {
+        Require.positive(widthM, "Width"); Require.positive(heightM, "Height");
+        double b = widthM, h = heightM, a = Math.max(b, h), c = Math.min(b, h), r = c / a;
+        double j = (1 - 0.63 * r + 0.052 * Math.pow(r, 5)) / 3 * a * c * c * c;
+        return new Section(Kind.SOLID_RECT, b * h, h * b * b * b / 12, b * h * h * h / 12, j, 0, h / 2, b / 2, false, c, 0,
+                new double[][]{rectangle(b / 2, h / 2, true)});
     }
 
     /** A rectangular tube: width b (along z), height h (along y), wall t; J by Bredt, 2 t (b - t)² (h - t)² / (b + h - 2 t). */
