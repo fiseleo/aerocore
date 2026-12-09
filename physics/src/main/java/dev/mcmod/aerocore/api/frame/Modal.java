@@ -23,9 +23,21 @@ public final class Modal {
      * plus anything carried). Fewer when the frame has fewer freedoms that carry mass.
      */
     public static List<Mode> modes(Frame frame, List<FrameAnalysis.Support> supports, double[] nodeMassesKg, int count) {
+        return modes(frame, new FrameAnalysis.Held(frame, supports), nodeMassesKg, count);
+    }
+
+    /**
+     * The lowest count modes of a prepared frame (FrameAnalysis.prepare): its members' scales and, prepared with a preload,
+     * their geometric stiffness under it. A cable structure's modes about its tensioned state (a suspension bridge's
+     * cables are stiff only through their tension; unloaded they are a mechanism).
+     */
+    public static List<Mode> modes(FrameAnalysis.Prepared prepared, double[] nodeMassesKg, int count) {
+        return modes(prepared.frame(), prepared.held(), nodeMassesKg, count);
+    }
+
+    private static List<Mode> modes(Frame frame, FrameAnalysis.Held h, double[] nodeMassesKg, int count) {
         if (nodeMassesKg.length != frame.nodeCount()) { throw new IllegalArgumentException("Masses are one per node"); }
         for (double m : nodeMassesKg) { Require.nonnegative(m, "A node's mass"); }
-        FrameAnalysis.Held h = new FrameAnalysis.Held(frame, supports);
         double[] mass = new double[6 * frame.nodeCount()];
         for (int node = 0; node < frame.nodeCount(); node++) {
             for (int d = 0; d < 3; d++) { mass[node * 6 + d] = h.held[node * 6 + d] ? 0 : nodeMassesKg[node]; }

@@ -486,6 +486,33 @@ public final class FrameAnalysis {
      */
     public static Prepared prepare(Frame frame, List<Support> supports) { return new Prepared(frame, new Held(frame, supports)); }
 
+    /**
+     * As prepare, with each member's stiffness scaled (0.48; null: every member whole) and the geometric stiffness of a
+     * preload's axial forces added (null: none), the scale on both. A scale of SLACK leaves a broken member in place without carrying
+     * anything (its nodes stay joined, so a part nothing else holds shows as a huge displacement instead of a singular
+     * solve); a preload linearises the frame about a loaded state (the deflection theory of suspension bridges: a cable
+     * hung by its dead load is stiffer to traffic than its axial stiffness alone, a compressed tower softer). The cases
+     * then add as increments on that state.
+     */
+    public static Prepared prepare(Frame frame, List<Support> supports, double[] memberScale, LoadResult preload) {
+        int nm = frame.memberCount();
+        double[] scale = null;
+        if (memberScale != null) {
+            if (memberScale.length != nm) { throw new IllegalArgumentException("A scale per member"); }
+            scale = memberScale.clone();
+            for (double s : scale) { if (!(s > 0) || !Double.isFinite(s)) { throw new IllegalArgumentException("A member's scale is over 0 (SLACK: broken)"); } }
+        }
+        double[][] geometric = null;
+        if (preload != null) {
+            geometric = new double[nm][];
+            for (MemberResult r : preload.members()) {
+                if (r.member() < 0 || r.member() >= nm) { throw new IllegalArgumentException("The preload is of another frame"); }
+                geometric[r.member()] = Beam.geometric(frame, r.member(), r.axialN());
+            }
+        }
+        return new Prepared(frame, new Held(frame, supports, scale, geometric));
+    }
+
     /** A factored frame on its supports (prepare). */
     public static final class Prepared {
         private final Frame frame;
@@ -826,12 +853,12 @@ public final class FrameAnalysis {
             solver = FrameSolver.factor(frame, springs, all, scale, extra);
         }
 
-        /** A member's stiffness in its own axes as this solve has it: scaled, with its geometric stiffness. */
+        /** A member's stiffness in its own axes as this solve has it: with its geometric stiffness, scaled. */
         double[] memberStiffness(int m) {
             double[] k = Beam.local(frame, m);
             double sc = scale == null ? 1 : scale[m];
             double[] g = geometric == null ? null : geometric[m];
-            if (sc != 1 || g != null) { for (int i = 0; i < 144; i++) { k[i] = k[i] * sc + (g == null ? 0 : g[i]); } }
+            if (sc != 1 || g != null) { for (int i = 0; i < 144; i++) { k[i] = (k[i] + (g == null ? 0 : g[i])) * sc; } }
             return k;
         }
 

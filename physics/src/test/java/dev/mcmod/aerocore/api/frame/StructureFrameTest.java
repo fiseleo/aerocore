@@ -84,6 +84,79 @@ class StructureFrameTest {
         assertEquals(b.maxUsage(), a.maxUsage(), 1e-12);
     }
 
+    @Test void aTautBeamTakesALoadAsTheTensionedBeamFormula() {
+        // a rod pulled to T, then a load P at mid-span: the tension's geometric stiffness adds to its bending,
+        // δ = P/(2T) (L/2 - tanh(kL/2)/k), k = √(T/EI) (a beam under tension; between the string's PL/4T and PL³/48EI)
+        Section rod = Section.roundTube(0.06, 0.03);
+        double l = 10, t = 1e5, p = 200;
+        Frame f = new Frame();
+        int[] node = beam(f, l, 20, rod);
+        List<Support> held = simple(node[0], node[20]);
+        LoadResult pulled = FrameAnalysis.loadCase(f, List.of(NodeLoad.force(node[20], new Vec3d(t, 0, 0))), held);
+        double ei = STEEL.modulusPa() * rod.izM4(), k = Math.sqrt(t / ei);
+        double expected = p / (2 * t) * (l / 2 - Math.tanh(k * l / 2) / k), bent = p * l * l * l / (48 * ei);
+        assertTrue(expected < p * l / (4 * t) && expected < bent, "stiffer than the string or the beam alone");
+        List<NodeLoad> load = List.of(NodeLoad.force(node[10], new Vec3d(0, -p, 0)));
+        double sag = -FrameAnalysis.prepare(f, held, null, pulled).solve(load, List.of()).displacement(node[10]).y();
+        assertEquals(expected, sag, 0.01 * expected, "the tensioned beam");
+        double slackSag = -FrameAnalysis.prepare(f, held).solve(load, List.of()).displacement(node[10]).y();
+        assertEquals(bent, slackSag, 1e-6 * bent, "unloaded: its bending alone");
+    }
+
+    @Test void aTautStringVibratesAtItsTensionsFrequency() {
+        // a string (no bending to speak of) pulled to T: with its mass lumped at n pieces' nodes, f = n/(πL) √(T/μ) sin(π/2n)
+        // (the continuous string's √(T/μ)/2L as n grows); unloaded it is a mechanism with next to no frequency
+        Section round = Section.roundTube(0.05, 0.025);
+        double a = round.areaM2(), i = a * 1e-8;
+        Section string = new Section(Section.Kind.CUSTOM, a, i, i, 2 * i, 0, round.outerYM(), round.outerZM(), false, round.wallM(), 0, round.outline());
+        double l = 20, t = 2e5;
+        int n = 40;
+        Frame f = new Frame();
+        int[] node = beam(f, l, n, string);
+        List<Support> held = simple(node[0], node[n]);
+        LoadResult pulled = FrameAnalysis.loadCase(f, List.of(NodeLoad.force(node[n], new Vec3d(t, 0, 0))), held);
+        double mu = a * STEEL.densityKgM3();
+        double expected = n / (Math.PI * l) * Math.sqrt(t / mu) * Math.sin(Math.PI / (2 * n));
+        double got = Modal.modes(FrameAnalysis.prepare(f, held, null, pulled), FrameAnalysis.nodeMassesKg(f), 1).get(0).frequencyHz();
+        assertEquals(expected, got, 0.01 * expected, "the taut string");
+        double slack = Modal.firstFrequencyHz(f, held, FrameAnalysis.nodeMassesKg(f));
+        assertTrue(slack < 0.05 * expected, "slack " + slack + " Hz");
+    }
+
+    @Test void aBrokenMemberCarriesNothing() {
+        // a cantilever of two pieces with its root piece broken: what it held hangs on nothing and moves without bound
+        Section s = Section.rectTube(0.1, 0.2, 0.006);
+        Frame f = new Frame();
+        int[] node = beam(f, 4, 2, s);
+        List<Support> root = List.of(Support.fixed(node[0]));
+        List<NodeLoad> tip = List.of(NodeLoad.force(node[2], new Vec3d(0, -1e3, 0)));
+        double whole = -FrameAnalysis.prepare(f, root, null, null).solve(tip, List.of()).displacement(node[2]).y();
+        double broken = -FrameAnalysis.prepare(f, root, new double[]{FrameAnalysis.SLACK, 1}, null).solve(tip, List.of()).displacement(node[2]).y();
+        assertTrue(broken > 1e5 * whole, "broken " + broken + " m, whole " + whole + " m");
+        assertThrows(IllegalArgumentException.class, () -> FrameAnalysis.prepare(f, root, new double[]{0, 1}, null));
+    }
+
+    @Test void aBrokenStringLosesTheTensionThatStiffenedIt() {
+        // the taut string again, every piece of it broken (SLACK): its preload's geometric stiffness goes with its own,
+        // so a small load at mid-span sags it without bound instead of as the taut string's PL/4T
+        Section round = Section.roundTube(0.05, 0.025);
+        double a = round.areaM2(), i = a * 1e-8;
+        Section string = new Section(Section.Kind.CUSTOM, a, i, i, 2 * i, 0, round.outerYM(), round.outerZM(), false, round.wallM(), 0, round.outline());
+        double l = 20, t = 2e5, p = 100;
+        int n = 20;
+        Frame f = new Frame();
+        int[] node = beam(f, l, n, string);
+        List<Support> held = simple(node[0], node[n]);
+        LoadResult pulled = FrameAnalysis.loadCase(f, List.of(NodeLoad.force(node[n], new Vec3d(t, 0, 0))), held);
+        List<NodeLoad> load = List.of(NodeLoad.force(node[n / 2], new Vec3d(0, -p, 0)));
+        double taut = -FrameAnalysis.prepare(f, held, null, pulled).solve(load, List.of()).displacement(node[n / 2]).y();
+        assertEquals(p * l / (4 * t), taut, 0.02 * p * l / (4 * t), "the taut string");
+        double[] broken = new double[f.memberCount()];
+        java.util.Arrays.fill(broken, FrameAnalysis.SLACK);
+        double cut = -FrameAnalysis.prepare(f, held, broken, pulled).solve(load, List.of()).displacement(node[n / 2]).y();
+        assertTrue(cut > 1e4 * taut, "broken " + cut + " m, taut " + taut + " m");
+    }
+
     @Test void aStayGoesSlackUnderUplift() {
         Section beamSection = Section.rectTube(0.1, 0.2, 0.006), rod = Section.roundTube(0.02, 0.01);
         double l = 4, p = 2e3, e = STEEL.modulusPa();

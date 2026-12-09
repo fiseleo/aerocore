@@ -8,7 +8,9 @@ Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's val
 - **Frame analysis for structures** (`api.frame`, see [docs/STRUCTURE.md](docs/STRUCTURE.md)):
   - Uniform loads along members (`MemberLoad`, `selfWeight`) as consistent nodal loads, with the peak moment inside a
     span (`peakForces`) counted in each member's usage.
-  - `prepare`: a frame on its supports factored once, then solved for many load cases.
+  - `prepare`: a frame on its supports factored once, then solved for many load cases; with each member's stiffness
+    scaled (`SLACK`: a broken member left in place carrying nothing) and a preload's geometric stiffness (the
+    deflection theory of suspension bridges), the scale on both; `Modal.modes` on a prepared frame.
   - `Behaviour`: tension-only and compression-only members (cables, struts) and supports that lift off, found by
     re-solving; second-order analysis with the members' geometric stiffness (P-Δ).
   - `bucklingFactor` (the first elastic buckling factor) and `Modal` (natural frequencies and mode shapes with lumped

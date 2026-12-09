@@ -12,6 +12,7 @@
 | `FrameAnalysis.MemberLoad`、`selfWeight` | 構件上的均布荷載（N/m，框架座標）。以一致節點荷載放上節點（兩端各 wL/2，彎矩 ±w_y L²/12、∓w_z L²/12），算構件內力時再扣回，所以均布荷載下的端力是精確的 |
 | `FrameAnalysis.peakForces` | 構件內的最大軸力與兩個彎矩：均布荷載下彎矩是拋物線，峰值在端點或剪力過零處；用量（usage）也算進跨中峰值 |
 | `FrameAnalysis.prepare` → `Prepared` | 支承不變的結構只分解一次，之後每個荷載組合只做前後代（線性、可疊加）；`displacements(double[])` 是每 tick 的移動荷載用的便宜路徑 |
+| `prepare(frame, supports, memberScale, preload)` | 同上，各構件的勁度乘上比例（`SLACK`：斷掉的構件留在原處、什麼都不傳，節點不脫離；只靠斷掉構件相連的部分會有極大的位移），並加上預載軸力的幾何勁度（懸索橋的撓度理論：靜載拉緊的纜對交通比只看軸向勁度更硬，受壓的塔更軟）；比例同時乘在幾何勁度上，斷掉的纜不再有拉力的勁度。`Modal.modes(prepared, …)` 用同一個分解求自然頻率 |
 | `FrameAnalysis.Behaviour` | 只受拉構件（纜索、吊桿）壓縮時鬆弛、只受壓構件受拉時脫開、會「抬起」的支承（擱在墩上的支座）只往上推；反覆求解到狀態不變（最多 40 輪）。鬆掉的構件保留 `SLACK` = 10⁻⁶ 的勁度，讓節點不脫離 |
 | 二階（`Behaviour.secondOrder`） | 依軸力加上構件的幾何勁度（P-Δ，三次彎曲形狀的一致矩陣 N/(30L)[36, 3L, …]，扭轉 N I_p/(A L)），重解到軸力穩定；到達或超過挫屈載重丟 `IllegalStateException` |
 | `FrameAnalysis.bucklingFactor` | 第一彈性挫屈係數 λ：(K + λ K_G) φ = 0 的最小正根，K_G 取荷載下的軸力；沒有受壓到會挫屈時是 ∞ |

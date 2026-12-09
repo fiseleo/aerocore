@@ -37,7 +37,7 @@ public final class FrameSolver {
 
     /**
      * As factor, with each member's stiffness scaled (null: all 1; 0.48: a slack cable or a member let go is kept at a
-     * small share so its nodes stay joined) and extra 12 x 12 member matrices in the frame's axes added (null, or null
+     * small share so its nodes stay joined) and extra 12 x 12 member matrices in the frame's axes added before the scale (null, or null
      * entries: none; 0.48: the geometric stiffness of a second-order analysis).
      */
     static FrameSolver factor(Frame frame, double[] springs, boolean[] fixed, double[] memberScale, double[][] extra) {
@@ -62,7 +62,9 @@ public final class FrameSolver {
             double scale = memberScale == null ? 1 : memberScale[m];
             double[] more = extra == null ? null : extra[m];
             if (scale != 1 || more != null) {
-                for (int k = 0; k < 144; k++) { kg[k] = kg[k] * scale + (more == null ? 0 : more[k]); }
+                // a member's share of what it carried scales its preload's geometric stiffness with its own (a broken
+                // cable at SLACK loses the tension that stiffened it)
+                for (int k = 0; k < 144; k++) { kg[k] = (kg[k] + (more == null ? 0 : more[k])) * scale; }
             }
             for (int p = 0; p < 6; p++) { eq[p] = rank[mem.a()] * 6 + p; eq[6 + p] = rank[mem.b()] * 6 + p; }
             for (int p = 0; p < 12; p++) {
