@@ -133,6 +133,20 @@ class ConstructionTest {
         assertEquals(day, Concrete.equivalentAgeS(day) * 30, 1e-6);
     }
 
+    @Test void steamCuredConcreteGainsStrengthFaster() {
+        // ACI 209 steam-cured type I (a 1 day, b 0.95): a day after the set f_28 / 1.95, over the moist cure's 1 / 4.85;
+        // at 65 C the maturity runs 75 / 30 = 2.5 times the 20 C pace
+        double day = 30 * 86400, set = Concrete.FINAL_SET_KS;
+        assertEquals(30e6 / 1.95, Concrete.strengthPa(set + day, 30e6, Concrete.ACI209_STEAM_A_DAYS, Concrete.ACI209_STEAM_B), 1);
+        assertEquals(30e6 / 4.85, Concrete.strengthPa(set + day, 30e6), 1);
+        double m = Concrete.maturityForShareKs(0.7, Concrete.ACI209_STEAM_A_DAYS, Concrete.ACI209_STEAM_B);
+        assertEquals(0.7 * 30e6, Concrete.strengthPa(m, 30e6, Concrete.ACI209_STEAM_A_DAYS, Concrete.ACI209_STEAM_B), 1e-3);
+        double steam = Concrete.secondsTo(m, 65 + C), cold = Concrete.secondsTo(Concrete.maturityForShareKs(0.7, Concrete.ACI209_A_DAYS, Concrete.ACI209_B), 15 + C);
+        assertTrue(steam < 24 * 3600 && cold > 6 * steam, "to 70 %: " + steam / 3600 + " h steamed, " + cold / 3600 + " h at 15 C");
+        assertEquals(Double.POSITIVE_INFINITY, Concrete.maturityForShareKs(1.1, Concrete.ACI209_STEAM_A_DAYS, Concrete.ACI209_STEAM_B));
+        assertThrows(IllegalArgumentException.class, () -> Concrete.strengthPa(day, 30e6, 0, 1));
+    }
+
     @Test void pilesGoInLessAgainstMoreResistance() {
         // Hiley by hand: a 5 t ram dropping 1 m at 0.8 on a 3 t pile, restitution 0.4, 15 mm temporary compression,
         // against 1 MN: eta = (5 + 0.16 x 3) / 8 = 0.685, s = 0.8 x 5000 g x 0.685 / 1e6 - 0.0075 = 19.4 mm

@@ -15,6 +15,8 @@ package dev.mcmod.aerocore.api.earthmoving;
  * <li>Strength (ACI 209R-92, moist-cured type I cement): f(t) = f_28 t / (a + b t), a = 4.0 days, b = 0.85, with t the
  *     equivalent age counted from the final set (so the strength starts at zero there; at 28 days it is within 1 % of
  *     f_28; it tends to f_28 / 0.85).</li>
+ * <li>0.48: steam-cured type I cement (ACI 209R-92 Table 2.2.1): a = 1.0 day, b = 0.95 (a precast yard's beds under
+ *     steam at 60 to 70 C); its maturity counted at the steam's temperature like any other.</li>
  * </ul>
  */
 public final class Concrete {
@@ -37,6 +39,9 @@ public final class Concrete {
 
     /** ACI 209's b for moist-cured type I cement. */
     public static final double ACI209_B = 0.85;
+
+    /** ACI 209's a (days) and b for steam-cured type I cement (0.48). */
+    public static final double ACI209_STEAM_A_DAYS = 1.0, ACI209_STEAM_B = 0.95;
 
     /** Maturity after a time step: the previous maturity (K s) plus max(0, T - T_0) dt for a temperature (K) held over dt (s). */
     public static double maturityKs(double previousKs, double temperatureK, double dtS) {
@@ -69,9 +74,21 @@ public final class Concrete {
     public static boolean finallySet(double maturityKs) { return maturityKs >= FINAL_SET_KS; }
 
     /** Compressive strength (Pa) at a maturity (K s) of a concrete of a 28-day strength (Pa): ACI 209 on the equivalent age after the final set. */
-    public static double strengthPa(double maturityKs, double strength28Pa) {
+    public static double strengthPa(double maturityKs, double strength28Pa) { return strengthPa(maturityKs, strength28Pa, ACI209_A_DAYS, ACI209_B); }
+
+    /** The same with ACI 209's constants a (days) and b of a cement and curing (0.48: {@link #ACI209_STEAM_A_DAYS}, {@link #ACI209_STEAM_B} under steam). */
+    public static double strengthPa(double maturityKs, double strength28Pa, double aDays, double b) {
         if (!(strength28Pa >= 0) || !Double.isFinite(strength28Pa)) { throw new IllegalArgumentException("Strength finite and not negative"); }
+        if (!(aDays > 0) || !(b > 0) || !Double.isFinite(aDays) || !Double.isFinite(b)) { throw new IllegalArgumentException("a and b finite and positive"); }
         double days = Math.max(0, equivalentAgeS(maturityKs) - equivalentAgeS(FINAL_SET_KS)) / 86400;
-        return strength28Pa * days / (ACI209_A_DAYS + ACI209_B * days);
+        return strength28Pa * days / (aDays + b * days);
+    }
+
+    /** The maturity (K s) at which a concrete reaches a share of its 28-day strength with ACI 209's a (days) and b (infinite if it never does). */
+    public static double maturityForShareKs(double share, double aDays, double b) {
+        if (!(share >= 0)) { throw new IllegalArgumentException("Share not negative"); }
+        if (share * b >= 1) { return Double.POSITIVE_INFINITY; }
+        double days = share * aDays / (1 - share * b);
+        return FINAL_SET_KS + days * 86400 * (REFERENCE_K - DATUM_K);
     }
 }
