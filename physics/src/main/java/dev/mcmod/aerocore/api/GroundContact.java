@@ -64,6 +64,12 @@ public final class GroundContact {
         /** 0.48: concrete pavement: a dry grip as tarmac's, a little less rolling resistance (smoother and stiffer). */
         public static final Surface CONCRETE = new Surface("concrete", MagicFormula.DRY, 0.011, null);
         public static final Surface WET_CONCRETE = new Surface("wet concrete", MagicFormula.WET, 0.011, null);
+        /**
+         * 0.48: a worn pavement (cracked, rutted, patched): grip as tarmac's, rolling resistance up by about a quarter
+         * (a rule: a rough road's roughness costs a few percent of fuel per IRI m/km, a rutted one a good deal more).
+         */
+        public static final Surface WORN = new Surface("worn pavement", MagicFormula.DRY, 0.016, null);
+        public static final Surface WET_WORN = new Surface("wet worn pavement", MagicFormula.WET, 0.016, null);
     }
 
     /** A rigid wheel's sinkage (m), compaction resistance (N) and the soil's largest tractive effort (N). */

@@ -956,7 +956,7 @@ public class PartVehicle extends Entity implements CoupledBody, SolidBody, Debug
         if (ground == null) { ground = new WorldGround(server); }
         ground.clear();
         if (!vehicle.tools().isEmpty()) {
-            if (terrain == null) { terrain = new WorldTerrain(server); }
+            if (terrain == null) { terrain = new WorldTerrain(server, this); }
             terrain.clear();
         }
         moving = true;

@@ -15,7 +15,8 @@ import java.util.Locale;
 
 /**
  * Which GroundContact surface a block is for wheels: ice, snow, sand, mud, soil (dirt, grass, moss: firm clay), gravel,
- * and everything else hard (stone, concrete, wood, metal: tarmac), wet in the rain where the sky reaches it. The
+ * and everything else hard (stone, concrete, wood, metal: tarmac), wet in the rain where the sky reaches it; 0.48:
+ * blocks tagged aerocore:ground/concrete are concrete pavement, aerocore:ground/worn worn pavement. The
  * mapping by block tags and sound types is a rule. /aerocore ground reports the surface under the caller with a
  * passenger car wheel (load 4 kN, diameter 0.65 m, width 0.2 m) on it, and (0.24) what a wheel's ray straight down from
  * a metre above the caller meets (WorldGround: the block's collision shape, slope, surface).
@@ -28,6 +29,12 @@ public final class GroundSurfaces {
 
     private GroundSurfaces() {}
 
+    /** 0.48: concrete pavement, and worn pavement (a mod's cracked or rutted road). */
+    public static final net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block> CONCRETE = net.minecraft.tags.TagKey.create(
+            net.minecraft.core.registries.Registries.BLOCK, net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("aerocore", "ground/concrete"));
+    public static final net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block> WORN = net.minecraft.tags.TagKey.create(
+            net.minecraft.core.registries.Registries.BLOCK, net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("aerocore", "ground/worn"));
+
     /** The surface of the block at pos (the block a wheel rests on). */
     public static GroundContact.Surface of(Level level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
@@ -38,7 +45,10 @@ public final class GroundSurfaces {
         if (sound == SoundType.MUD) { return GroundContact.Surface.MUD; }
         if (state.is(BlockTags.DIRT) || sound == SoundType.GRASS || sound == SoundType.ROOTED_DIRT || sound == SoundType.MOSS) { return GroundContact.Surface.SOIL; }
         if (sound == SoundType.GRAVEL) { return GroundContact.Surface.GRAVEL; }
-        return level.isRainingAt(pos.above()) ? GroundContact.Surface.WET_TARMAC : GroundContact.Surface.TARMAC;
+        boolean wet = level.isRainingAt(pos.above());
+        if (state.is(WORN)) { return wet ? GroundContact.Surface.WET_WORN : GroundContact.Surface.WORN; }
+        if (state.is(CONCRETE)) { return wet ? GroundContact.Surface.WET_CONCRETE : GroundContact.Surface.CONCRETE; }
+        return wet ? GroundContact.Surface.WET_TARMAC : GroundContact.Surface.TARMAC;
     }
 
     public static LiteralArgumentBuilder<CommandSourceStack> tree() {

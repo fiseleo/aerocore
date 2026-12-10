@@ -37,6 +37,10 @@ Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's val
   Kennedy's critical velocity), `TunnelLighting` (CIE 88 zones).
 - **Game side**: `GroundLoads` lets a mod watch block cells; `PartVehicle.groundLoads()` gives the force each vehicle put
   on each watched cell in its last tick. Read only: the step is unchanged.
+  `WorldTerrain.VehicleResolver`: a mod's rule for what blocks are may also be told which vehicle's tools ask (a
+  machine's grade control); each vehicle's terrain caches its own cells. Blocks tagged `aerocore:ground/concrete` are
+  concrete pavement to wheels (`GroundContact.Surface.CONCRETE`, wet in the rain), `aerocore:ground/worn` worn pavement
+  (`Surface.WORN`: a quarter more rolling resistance).
 - Tests: `StructureFrameTest`, `StructureTest`, `GeotechTest`, `ConstructionTest`, `RoadTest`, `TunnelTest`; GameTest
   `aRestingBallPressesItsWeightOnTheWatchedCell`.
 
