@@ -25,9 +25,19 @@ Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's val
   simplified method and a critical-circle search), `Seepage` (Lane's creep, uplift under a dam's base).
 - **New package `api.construction`**: `Crushing` (Bond's work index, Gaudin–Schuhmann), `CementKiln` (moduli, Bogue,
   calcination CO₂, kiln fuel), `MixDesign` (ACI 211.1 absolute volumes, Abrams' law, slump, adiabatic rise).
+- **New package `api.road`** (see [docs/ROAD.md](docs/ROAD.md)): `Alignment` (straights, arcs and clothoids by the
+  Fresnel integrals, stations to points and back, vertical profiles with parabolic curves), `GeometricDesign` (AASHTO
+  2018 stopping sight, least radius, K values, superelevation runoff), `Pavement` (AASHTO 93 flexible and rigid design,
+  serviceability lost to traffic, fourth-power ESALs), `CutFill` (average end area, prismoidal, mass haul),
+  `TrafficSignal` (Webster's cycle and delay), `Barrier` (EN 1317 containment levels, ASI, working width).
+  `GroundContact.Surface` gains `CONCRETE` and `WET_CONCRETE`.
+- **New package `api.tunnel`** (see [docs/TUNNEL.md](docs/TUNNEL.md)): `RockMass` (RMR89, Q, GSI, stand-up time,
+  Bieniawski's support), `Blasting` (Langefors–Kihlström burden, powder factor, USBM scaled-distance PPV, limits for
+  green concrete), `Ventilation` (PIARC limits, jet fans, one-dimensional longitudinal flow, pollutant transport,
+  Kennedy's critical velocity), `TunnelLighting` (CIE 88 zones).
 - **Game side**: `GroundLoads` lets a mod watch block cells; `PartVehicle.groundLoads()` gives the force each vehicle put
   on each watched cell in its last tick. Read only: the step is unchanged.
-- Tests: `StructureFrameTest`, `StructureTest`, `GeotechTest`, `ConstructionTest`; GameTest
+- Tests: `StructureFrameTest`, `StructureTest`, `GeotechTest`, `ConstructionTest`, `RoadTest`, `TunnelTest`; GameTest
   `aRestingBallPressesItsWeightOnTheWatchedCell`.
 
 ## 0.47.0: handling calculations for hdfv 0.30's factories and logistics

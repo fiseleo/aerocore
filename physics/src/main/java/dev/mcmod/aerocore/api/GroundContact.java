@@ -61,6 +61,9 @@ public final class GroundContact {
         public static final Surface SOIL = new Surface("soil", new MagicFormula(8, 1.9, 0.55, 1), 0.013, Soil.FIRM_CLAY);
         public static final Surface MUD = new Surface("mud", new MagicFormula(6, 1.9, 0.35, 1), 0.013, Soil.CLAYEY);
         public static final Surface SNOW = new Surface("snow", MagicFormula.SNOW, 0.013, Soil.SNOW);
+        /** 0.48: concrete pavement: a dry grip as tarmac's, a little less rolling resistance (smoother and stiffer). */
+        public static final Surface CONCRETE = new Surface("concrete", MagicFormula.DRY, 0.011, null);
+        public static final Surface WET_CONCRETE = new Surface("wet concrete", MagicFormula.WET, 0.011, null);
     }
 
     /** A rigid wheel's sinkage (m), compaction resistance (N) and the soil's largest tractive effort (N). */
