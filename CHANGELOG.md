@@ -35,14 +35,22 @@ Chinese) is [docs/HISTORY.zh-TW.md](docs/HISTORY.zh-TW.md), and each model's val
   Bieniawski's support), `Blasting` (Langefors–Kihlström burden, powder factor, USBM scaled-distance PPV, limits for
   green concrete), `Ventilation` (PIARC limits, jet fans, one-dimensional longitudinal flow, pollutant transport,
   Kennedy's critical velocity), `TunnelLighting` (CIE 88 zones).
+- **New package `api.hydro`** (see [docs/HYDRO.md](docs/HYDRO.md)): `OpenChannel` (Manning, normal and critical depth,
+  Froude number), `Weir` (USBR ogee crests and broad-crested weirs, piers' and abutments' contraction, orifices),
+  `Reservoir` (a level-area table to storage and back, modified Puls routing), `Catchment` (rational method, SCS curve
+  number runoff, Kirpich's time of concentration, a linear reservoir, base flow), `HydroTurbine` (Pelton, Francis and
+  Kaplan by specific speed, their efficiency curves, Thoma's σ and the suction head, runaway and synchronous speeds),
+  `Penstock` (losses, the pressure wave's speed, Joukowsky's and Michaud's water hammer, hoop stress), `DamStability`
+  (USACE EM 1110-2-2100 sliding, resultant, heel and toe pressures with uplift and drains; an arch's ring stress) and
+  `Breach` (Froehlich 2008 width, formation time and peak flow).
 - **Game side**: `GroundLoads` lets a mod watch block cells; `PartVehicle.groundLoads()` gives the force each vehicle put
   on each watched cell in its last tick. Read only: the step is unchanged.
   `WorldTerrain.VehicleResolver`: a mod's rule for what blocks are may also be told which vehicle's tools ask (a
   machine's grade control); each vehicle's terrain caches its own cells. Blocks tagged `aerocore:ground/concrete` are
   concrete pavement to wheels (`GroundContact.Surface.CONCRETE`, wet in the rain), `aerocore:ground/worn` worn pavement
   (`Surface.WORN`: a quarter more rolling resistance).
-- Tests: `StructureFrameTest`, `StructureTest`, `GeotechTest`, `ConstructionTest`, `RoadTest`, `TunnelTest`; GameTest
-  `aRestingBallPressesItsWeightOnTheWatchedCell`.
+- Tests: `StructureFrameTest`, `StructureTest`, `GeotechTest`, `ConstructionTest`, `RoadTest`, `TunnelTest`,
+  `HydroTest`; GameTest `aRestingBallPressesItsWeightOnTheWatchedCell`.
 
 ## 0.47.0: handling calculations for hdfv 0.30's factories and logistics
 
