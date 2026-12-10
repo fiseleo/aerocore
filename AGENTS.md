@@ -840,6 +840,8 @@ CFD CSV／圖在 `cfd/build/experiments/water/` 或 `air/`；`scripts/plot-cfd.p
 - [大地與營建材料](docs/GEOTECH.md)：基礎承載力、土壓力、Bishop 邊坡、滲流與揚壓力、Bond 破碎、水泥窯與 Bogue、ACI 211.1 配比（0.48）。
 - [道路](docs/ROAD.md)：線形（克羅梭曲線與 Fresnel 積分、縱斷面）、AASHTO 幾何設計、AASHTO 93 鋪面、土方、Webster 號誌、EN 1317 護欄（0.48）；
   [隧道](docs/TUNNEL.md)：RMR／Q 與支撐、Langefors 抵抗線與 PPV、PIARC 通風與 Kennedy 臨界風速、CIE 88 照明（0.48）。
+- [水力](docs/HYDRO.md)：Manning 明渠、USBR 溢流堰頂與孔口、水庫修正 Puls 演算、合理化公式與 SCS 逕流、水輪機選型效率與 Thoma、壓力鋼管水錘、
+  USACE 重力壩穩定、Froehlich 潰壩（0.48）。
 - [結構](docs/STRUCTURE.md)：分布荷載、預先分解、單向構件、二階與挫屈、自然頻率、方塊格子 `Lattice`、鋼構與鋼筋混凝土檢核、預力、纜索、交通荷載、`GroundLoads`（0.48）。
 - [鉸接](docs/COUPLING.md)：兩台載具的接頭、求解、世界中的連結、驗證（0.36）。
 - [機械](docs/MACHINERY.md)：車內關節、液壓迴路、履帶與鋼輪、工具與地形、繩索與吊掛、遊戲端（0.43）；[土方、施工與起重的計算](docs/EARTHMOVING.md)：`api.earthmoving`、`api.lifting`、`api.hydraulic` 的公式、來源與限制（0.43）。
